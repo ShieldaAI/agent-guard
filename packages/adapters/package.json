@@ -1,6 +1,6 @@
 {
   "name": "@shieldaai/agent-guard-adapters",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "Connect Agent Guard to model providers, agent frameworks and outside callers: one dispatcher, an approval queue, tool schemas, policies, telemetry hooks and a decision-only HTTP API. No third-party runtime dependencies.",
   "license": "Apache-2.0",
   "type": "module",
@@ -64,6 +64,6 @@
     "prepublishOnly": "node ../../scripts/release-check.mjs"
   },
   "dependencies": {
-    "@shieldaai/agent-guard": "1.8.0"
+    "@shieldaai/agent-guard": "1.9.0"
   }
 }

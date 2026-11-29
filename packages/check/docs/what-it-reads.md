@@ -5,7 +5,7 @@ What the scanner shows, the evidence it uses, and every file and setting it read
 ## What it shows
 
 ```text
-agent-guard-check 1.8.0: 1 agent(s), 1 critical, 1 medium
+agent-guard-check 1.9.0: 1 agent(s), 1 critical, 1 medium
 Evidence: repository files
 
 Claude Code (project)  (.claude/settings.json)

@@ -42,7 +42,7 @@ jobs:
 
 On pull requests the action compares with the base commit by itself, writes the Markdown
 report to the job summary, optionally uploads SARIF to code scanning and keeps one pull-request
-comment up to date. It runs an exact package version (input `version`, default `1.8.0`),
+comment up to date. It runs an exact package version (input `version`, default `1.9.0`),
 from a folder outside the checkout and with the public npm registry, so a `node_modules` or
 `.npmrc` committed in the pull request cannot replace the scanner.
 Inputs: `path`, `fail-on`, `base`, `baseline`, `agent-guard-files`, `sarif`, `comment`,
@@ -203,7 +203,7 @@ plugin when you check repositories you did not write.
   "mcpServers": {
     "agent-guard-check": {
       "command": "npx",
-      "args": ["-y", "-p", "@shieldaai/agent-guard-check@1.8.0", "agent-guard-check-mcp", "."]
+      "args": ["-y", "-p", "@shieldaai/agent-guard-check@1.9.0", "agent-guard-check-mcp", "."]
     }
   }
 }

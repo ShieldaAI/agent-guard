@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shielda.ai/schemas/agent-guard-decide-config-v1.schema.json",
+  "title": "Agent Guard decision server configuration, version 1",
+  "description": "The tools, policies and limits of an `agent-guard-decide` server (`loadDecisionConfig` in `@shieldaai/agent-guard-adapters/decide`). The server also checks what a schema cannot: that template placeholders name required arguments, that every tool named in a policy exists, and that `secretEnv` variables are set.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "tools"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1 },
+    "tools": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "items": { "$ref": "#/$defs/tool" }
+    },
+    "policies": { "$ref": "#/$defs/policies" },
+    "untrustedContextDefault": {
+      "description": "What tools without their own `untrustedContext` do once the task has read outside content. Default `allow`.",
+      "$ref": "#/$defs/mode"
+    },
+    "secretEnv": {
+      "description": "Environment variables whose values (8 characters or more) must never appear in an external call's arguments. The values are read at start-up and never written to the configuration.",
+      "type": "array",
+      "items": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$" }
+    },
+    "pinned": {
+      "description": "Expected tool fingerprints by name (print them with `agent-guard-decide --check`). When given, a tool that differs or has no pin stops the server from starting.",
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "leaseMs": {
+          "description": "How long the caller has to report after an allow. Default 60000.",
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 3600000
+        },
+        "maxTaskTtlMs": {
+          "description": "Longest task lifetime. Default 86400000 (one day).",
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 2592000000
+        },
+        "maxTasks": { "description": "Live tasks at once. Default 10000.", "type": "integer", "minimum": 1, "maximum": 1000000 },
+        "maxPending": {
+          "description": "Actions waiting for a person at once. Default 1000.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "maxPendingPerTask": {
+          "description": "Actions one task may have waiting. Default 10.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        },
+        "maxWaitMs": {
+          "description": "Longest an action may wait for a person. Default 86400000.",
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 2592000000
+        },
+        "approvalTtlMs": {
+          "description": "How long a given approval stays usable before the agent side collects it. Default 600000.",
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 86400000
+        }
+      }
+    }
+  },
+  "$defs": {
+    "mode": { "enum": ["allow", "require_approval", "deny"] },
+    "toolNames": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "template": {
+      "description": "Text with `{field}` or `{field.sub}` placeholders filled from the parsed arguments (a string of 1-512 characters or an integer). The top-level field must be required by the input schema.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "description", "inputSchema", "resource"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
+        "description": { "type": "string", "minLength": 1 },
+        "inputSchema": {
+          "description": "JSON Schema for the arguments, checked before anything else. Supported keywords are those of `jsonSchemaParser` (no `$ref`).",
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "const": "object" } }
+        },
+        "resource": {
+          "description": "The resource the call touches, checked against the task's grants, for example `ticket:{id}`.",
+          "$ref": "#/$defs/template"
+        },
+        "external": {
+          "description": "The call sends data outside the trust boundary. Needs `recipient`.",
+          "type": "boolean"
+        },
+        "recipient": {
+          "description": "Where an external call sends data, checked against the task's allowed recipients, for example `{to}`.",
+          "$ref": "#/$defs/template"
+        },
+        "sensitive": {
+          "description": "The call reads sensitive data; later external calls in the task are denied.",
+          "type": "boolean"
+        },
+        "requiresApproval": { "type": "boolean" },
+        "maxCost": { "type": "integer", "minimum": 0 },
+        "readsUntrusted": {
+          "description": "The tool returns content outsiders can write; calling it marks the task untrusted.",
+          "type": "boolean"
+        },
+        "untrustedContext": { "$ref": "#/$defs/mode" },
+        "sendsExternal": { "type": "boolean" },
+        "metadata": { "description": "Recorded in the fingerprint, not interpreted." }
+      },
+      "dependentRequired": { "external": ["recipient"], "recipient": ["external"] }
+    },
+    "policies": {
+      "description": "Built-in policies, combined so that the most restrictive answer wins.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "denyTools": { "$ref": "#/$defs/toolNames" },
+        "requireApprovalForTools": { "$ref": "#/$defs/toolNames" },
+        "requireApprovalForExternal": { "type": "boolean" },
+        "requireApprovalAfterUntrusted": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": { "except": { "$ref": "#/$defs/toolNames" } }
+            }
+          ]
+        },
+        "withinHours": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["timeZone", "from", "to"],
+            "properties": {
+              "timeZone": { "type": "string", "minLength": 1 },
+              "days": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 6 } },
+              "from": { "type": "integer", "minimum": 0, "maximum": 24 },
+              "to": { "type": "integer", "minimum": 0, "maximum": 24 },
+              "outside": { "enum": ["deny", "require_approval"] },
+              "tools": { "$ref": "#/$defs/toolNames" }
+            }
+          }
+        },
+        "rateLimits": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["max", "windowMs"],
+            "properties": {
+              "tools": { "$ref": "#/$defs/toolNames" },
+              "max": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+              "windowMs": { "type": "integer", "minimum": 1000, "maximum": 86400000 },
+              "per": { "enum": ["tenant", "principal", "global"] },
+              "over": { "enum": ["deny", "require_approval"] }
+            }
+          }
+        }
+      }
+    }
+  }
+}
