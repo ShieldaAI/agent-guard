@@ -12,10 +12,9 @@ on:
       - schemas/**
       - scripts/build.mjs
       - .github/workflows/cartography-pilot.yml
-  # Nightly on the default branch: the acceptance profiles, including the
-  # timing-sensitive admission-during-polling signal that pull requests skip.
-  schedule:
-    - cron: '41 3 * * *'
+  # On demand: the acceptance profiles, including the timing-sensitive
+  # admission-during-polling signal that pull requests skip. It used to run nightly,
+  # but shared runners failed that timing gate on identical code, so it is manual only.
   workflow_dispatch:
     inputs:
       full_benchmark:
@@ -46,7 +45,7 @@ jobs:
     timeout-minutes: 20
     env:
       WORKER_SCHEDULING: ${{ inputs.worker_scheduling || 'linux-background' }}
-      BENCHMARK_PROFILE: ${{ (github.event_name == 'schedule' || inputs.full_benchmark) && 'acceptance' || 'smoke' }}
+      BENCHMARK_PROFILE: ${{ inputs.full_benchmark && 'acceptance' || 'smoke' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -34,8 +34,10 @@ root [release state](../release-state.json) (do not publish while blocked), [sup
 
 Release notes link the release pull request and its CI run; add the merged commit's CI run in the GitHub release. If you publish from CI, use npm trusted publishing with `--provenance` so each package carries a signed statement of the commit it was built from; no workflow in this repository holds a publishing token today.
 
-Timing signals (admission during polling, and the constrained observer) do not run on pull requests. Both run nightly on the
-default branch and on manual dispatch; the job summary shows the p95 ratio, skipped polls and reasons. They are never a required check.
+Timing signals (admission during polling, and the constrained observer) do not run on pull requests or on a schedule:
+shared runners pass and fail them on identical code. Run them by hand (`gh workflow run constrained-observer.yml`,
+`gh workflow run cartography-pilot.yml -f full_benchmark=true`); the job summary shows the p95 ratio, skipped polls and
+reasons. They are never a required check.
 
 ## Commands
 

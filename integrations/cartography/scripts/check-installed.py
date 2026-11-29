@@ -4,6 +4,7 @@
 import importlib.metadata
 import importlib.resources
 import json
+import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -295,7 +296,17 @@ def main() -> None:
     assert agent_guard_cartography.__version__ == importlib.metadata.version(
         "agent-guard-cartography"
     )
-    assert importlib.metadata.version("cartography") == "0.144.0"
+    # The installed Cartography must be the exact version pyproject.toml pins (Dependabot
+    # moves the pin; a hard-coded copy here failed its update pull requests).
+    pins = [
+        dependency.split("==", 1)[1]
+        for dependency in tomllib.loads(
+            (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8")
+        )["project"]["dependencies"]
+        if dependency.startswith("cartography==")
+    ]
+    assert len(pins) == 1, pins
+    assert importlib.metadata.version("cartography") == pins[0]
     from dataclasses import replace
     from datetime import UTC, datetime
 

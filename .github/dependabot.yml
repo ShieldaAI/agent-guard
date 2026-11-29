@@ -9,6 +9,11 @@ updates:
       mcp-sdk:
         patterns:
           - "@modelcontextprotocol/*"
+    ignore:
+      # engines.node is >=22.13: types from a newer Node major would let code use APIs that
+      # Node 22 lacks. Move this together with engines.node.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: npm
     directory: /tools/browser
     schedule:
@@ -19,6 +24,12 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      # Every github/codeql-action step in a workflow must run the same version: separate
+      # pull requests for init and analyze each fail CodeQL.
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
   - package-ecosystem: uv
     directory: /integrations/cartography
     schedule:
