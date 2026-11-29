@@ -1,7 +1,7 @@
 {
   "name": "@shieldaai/agent-guard-adapters",
   "version": "1.8.0",
-  "description": "Connect Agent Guard to model providers and agent frameworks: one dispatcher, an approval queue, tool schemas, policies and telemetry hooks. No third-party runtime dependencies.",
+  "description": "Connect Agent Guard to model providers, agent frameworks and outside callers: one dispatcher, an approval queue, tool schemas, policies, telemetry hooks and a decision-only HTTP API. No third-party runtime dependencies.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
@@ -10,10 +10,15 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./decide": {
+      "types": "./dist/decide-entry.d.ts",
+      "import": "./dist/decide-entry.js"
     }
   },
   "bin": {
-    "agent-guard-explain": "./dist/explain-cli.js"
+    "agent-guard-explain": "./dist/explain-cli.js",
+    "agent-guard-decide": "./dist/decide-cli.js"
   },
   "files": [
     "dist",
@@ -49,7 +54,9 @@
     "langchain",
     "openai-agents",
     "opentelemetry",
-    "human-in-the-loop"
+    "human-in-the-loop",
+    "policy-decision-point",
+    "mcp-gateway"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

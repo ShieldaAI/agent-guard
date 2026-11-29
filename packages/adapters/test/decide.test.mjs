@@ -1,0 +1,569 @@
+import assert from 'node:assert/strict';
+import test, { after } from 'node:test';
+import { randomBytes } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AgentGuard } from '@shieldaai/agent-guard';
+import { DecisionError, DecisionService, loadDecisionConfig, startDecisionServer } from '../dist/decide-entry.js';
+import { registerApprovedTools } from '../dist/index.js';
+import { plain } from './helpers.mjs';
+
+const CLI = fileURLToPath(new URL('../dist/decide-cli.js', import.meta.url));
+const ticketSchema = {
+  type: 'object',
+  properties: { id: { type: 'string', pattern: '^[0-9]+$' } },
+  required: ['id'],
+  additionalProperties: false,
+};
+const mailSchema = {
+  type: 'object',
+  properties: { to: { type: 'string' }, body: { type: 'string' } },
+  required: ['to', 'body'],
+  additionalProperties: false,
+};
+
+/** The configuration most tests use: read, close (approval), customer data (sensitive), mail (external). */
+function config(extra = {}) {
+  return {
+    version: 1,
+    tools: [
+      {
+        name: 'ticket_read',
+        description: 'Read one ticket',
+        inputSchema: ticketSchema,
+        resource: 'ticket:{id}',
+        readsUntrusted: true,
+      },
+      {
+        name: 'ticket_close',
+        description: 'Close one ticket',
+        inputSchema: ticketSchema,
+        resource: 'ticket:{id}',
+        requiresApproval: true,
+      },
+      {
+        name: 'customer_read',
+        description: 'Read a customer record',
+        inputSchema: ticketSchema,
+        resource: 'customer:{id}',
+        sensitive: true,
+        maxCost: 5,
+      },
+      {
+        name: 'mail_send',
+        description: 'Send an email',
+        inputSchema: mailSchema,
+        resource: 'mailbox:outbound',
+        external: true,
+        recipient: '{to}',
+        sendsExternal: true,
+      },
+    ],
+    ...extra,
+  };
+}
+// Tasks left open hold the guard's deadline timers; end them so the run finishes promptly.
+const services = [];
+after(() => services.forEach(service => service.close()));
+function load(value, options) {
+  const loaded = loadDecisionConfig(value, options);
+  services.push(loaded.service);
+  return loaded;
+}
+function desk(options = {}) {
+  const loaded = load(config(options.config), { env: options.env ?? {} });
+  const task = loaded.service.createTask({
+    id: options.taskId ?? 'triage-42',
+    principalId: 'user-7',
+    tenantId: 'acme',
+    grants: [
+      { tool: 'ticket_read', resources: ['ticket:42'] },
+      { tool: 'ticket_close', resources: ['ticket:42'] },
+      { tool: 'customer_read', resources: ['customer:42'] },
+      { tool: 'mail_send', resources: ['mailbox:outbound'] },
+    ],
+    budget: { maxCalls: 10, ttlMs: 60_000, maxCost: 100, ...options.budget },
+    allowedRecipients: ['customer@example.com'],
+  });
+  return { ...loaded, task, id: task.taskId };
+}
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('an allowed call holds a slot until it is reported, then counts as done', async () => {
+  const { service, id } = desk();
+  const decision = await service.decide(id, { tool: 'ticket_read', args: { id: '42' } });
+  assert.equal(decision.decision, 'allow');
+  assert.deepEqual(plain(decision.args), { id: '42' });
+  assert.equal(decision.resourceId, 'ticket:42');
+  assert.match(decision.digest, /^sha256:/);
+  assert.equal(service.status(id).concurrent, 1);
+  // maxConcurrent defaults to 1: a second call waits for the first report.
+  const second = await service.decide(id, { tool: 'ticket_read', args: { id: '42' } });
+  assert.equal(second.decision, 'deny');
+  assert.equal(second.code, 'CONCURRENCY_EXCEEDED');
+  assert.equal(second.retryable, true);
+  const result = await service.report(id, decision.actionId, { outcome: 'succeeded' });
+  assert.deepEqual(plain(result), { status: 'succeeded', charged: 0 });
+  const status = service.status(id);
+  assert.equal(status.concurrent, 0);
+  assert.equal(status.calls, 1);
+  assert.equal(status.untrusted, true, 'readsUntrusted marks the task at dispatch');
+  // A repeated report returns the first result instead of failing.
+  assert.deepEqual(plain(await service.report(id, decision.actionId, { outcome: 'failed' })), plain(result));
+});
+
+test('denials come back as decisions with a message for the model, never as errors', async () => {
+  const { service, id } = desk();
+  const other = await service.decide(id, { tool: 'ticket_read', args: { id: '7' } });
+  assert.equal(other.code, 'GRANT_DENIED');
+  assert.match(other.message, /outside what the current task is allowed/);
+  const unknown = await service.decide(id, { tool: 'drop_database' });
+  assert.equal(unknown.code, 'TOOL_UNKNOWN');
+  const bad = await service.decide(id, { tool: 'ticket_read', args: { id: 'abc' } });
+  assert.equal(bad.code, 'ARGUMENT_INVALID');
+  assert.equal(bad.detail, 'SCHEMA_PATTERN');
+  const missing = await service.decide(id, { tool: 'ticket_read', args: {} });
+  assert.equal(missing.code, 'ARGUMENT_INVALID');
+  assert.equal(missing.detail, 'SCHEMA_REQUIRED');
+  assert.equal(service.status(id).calls, 0, 'nothing was dispatched');
+});
+
+test('cost is charged as reported, capped by the tool maximum; an over-maximum report is refused without revoking', async () => {
+  const { service, id } = desk({ budget: { maxConcurrent: 2 } });
+  const first = await service.decide(id, { tool: 'customer_read', args: { id: '42' } });
+  assert.equal(service.status(id).reserved, 5);
+  await assert.rejects(service.report(id, first.actionId, { outcome: 'succeeded', actualCost: 6 }), {
+    code: 'REQUEST_INVALID',
+    detail: 'actualCost',
+  });
+  await assert.rejects(service.report(id, first.actionId, { outcome: 'failed', actualCost: 1 }), {
+    code: 'REQUEST_INVALID',
+  });
+  assert.equal(service.status(id).revoked, false);
+  assert.deepEqual(plain(await service.report(id, first.actionId, { outcome: 'succeeded', actualCost: 2 })), {
+    status: 'succeeded',
+    charged: 2,
+  });
+  const failed = await service.decide(id, { tool: 'customer_read', args: { id: '42' } });
+  const result = await service.report(id, failed.actionId, { outcome: 'failed' });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.code, 'TOOL_FAILED');
+  assert.equal(result.detail, 'CALLER_REPORTED_FAILURE');
+  assert.equal(service.status(id).spent, 7, 'a failed call is charged its full maximum');
+});
+
+test('sensitive data, recipients and secrets are enforced on external calls', async () => {
+  const secret = 'sk_live_0123456789';
+  const { service, id } = desk({ config: { secretEnv: ['MAIL_KEY'] }, env: { MAIL_KEY: secret } });
+  const stranger = await service.decide(id, { tool: 'mail_send', args: { to: 'evil@example.net', body: 'hi' } });
+  assert.equal(stranger.code, 'RECIPIENT_DENIED');
+  const leak = await service.decide(id, {
+    tool: 'mail_send',
+    args: { to: 'customer@example.com', body: `key ${secret}` },
+  });
+  assert.equal(leak.code, 'SECRET_EGRESS_DENIED');
+  const read = await service.decide(id, { tool: 'customer_read', args: { id: '42' } });
+  await service.report(id, read.actionId, { outcome: 'succeeded' });
+  const after = await service.decide(id, { tool: 'mail_send', args: { to: 'customer@example.com', body: 'hello' } });
+  assert.equal(after.code, 'SENSITIVE_EGRESS_DENIED');
+});
+
+test('an approval is collected with wait(), which can hold until a person decides', async () => {
+  const { service, id } = desk();
+  const asked = await service.decide(id, { tool: 'ticket_close', args: { id: '42' } });
+  assert.equal(asked.decision, 'require_approval');
+  assert.match(asked.message, /waiting for approval/);
+  const [pending] = service.pending();
+  assert.equal(pending.actionId, asked.actionId);
+  assert.equal(pending.principalId, 'user-7');
+  assert.equal(pending.resourceId, 'ticket:42');
+  assert.equal(pending.state, 'pending');
+  assert.equal((await service.wait(id, asked.actionId)).decision, 'require_approval');
+  const waiting = service.wait(id, asked.actionId, { timeoutMs: 5_000 });
+  await sleep(20);
+  service.approve(asked.actionId, { approverId: 'lead-3' });
+  const allowed = await waiting;
+  assert.equal(allowed.decision, 'allow');
+  assert.equal(allowed.actionId, asked.actionId);
+  assert.equal(service.pending().length, 0);
+  // Collected once: asking again cannot start a second run.
+  assert.equal((await service.wait(id, asked.actionId)).code, 'ACTION_USED');
+  assert.equal((await service.report(id, allowed.actionId, { outcome: 'succeeded' })).status, 'succeeded');
+  assert.throws(() => service.approve(asked.actionId, { approverId: 'lead-3' }), { code: 'ACTION_NOT_FOUND' });
+});
+
+test('a rejected or revoked approval reaches the agent side as a denial', async () => {
+  const { service, id } = desk();
+  const first = await service.decide(id, { tool: 'ticket_close', args: { id: '42' } });
+  service.reject(first.actionId);
+  assert.equal((await service.wait(id, first.actionId)).code, 'APPROVAL_REJECTED');
+  const second = await service.decide(id, { tool: 'ticket_close', args: { id: '42' } });
+  const waiting = service.wait(id, second.actionId, { timeoutMs: 5_000 });
+  service.revokeTask(id);
+  assert.equal((await waiting).code, 'TASK_REVOKED');
+  assert.equal((await service.decide(id, { tool: 'ticket_read', args: { id: '42' } })).code, 'TASK_REVOKED');
+  await assert.rejects(() => service.wait('triage-42', 'nope'), { code: 'ACTION_NOT_FOUND' });
+});
+
+test('approval limits are per task and in total', async () => {
+  const { service, id } = desk({ config: { service: { maxPendingPerTask: 1 } } });
+  assert.equal((await service.decide(id, { tool: 'ticket_close', args: { id: '42' } })).decision, 'require_approval');
+  const full = await service.decide(id, { tool: 'ticket_close', args: { id: '42' } });
+  assert.equal(full.code, 'APPROVAL_QUEUE_FULL');
+});
+
+test('an unreported call fails when its lease ends, and its slot is freed', async () => {
+  const { service, id } = desk({ config: { service: { leaseMs: 1_000 } } });
+  const decision = await service.decide(id, { tool: 'customer_read', args: { id: '42' } });
+  assert.ok(decision.leaseExpiresAt <= Date.now() + 1_000);
+  await sleep(1_150);
+  const status = service.status(id);
+  assert.equal(status.concurrent, 0);
+  assert.equal(status.spent, 5);
+  const late = await service.report(id, decision.actionId, { outcome: 'succeeded' });
+  assert.equal(late.status, 'failed');
+  assert.equal(late.code, 'TOOL_FAILED');
+  assert.equal(late.detail, 'LEASE_EXPIRED');
+});
+
+test('revoking a task during a lease records the call as aborted', async () => {
+  const { service, id } = desk();
+  const decision = await service.decide(id, { tool: 'ticket_read', args: { id: '42' } });
+  service.revokeTask(id);
+  const result = await service.report(id, decision.actionId, { outcome: 'succeeded' });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.code, 'EXECUTION_ABORTED');
+});
+
+test('reports and waits are scoped to the task that owns the action', async () => {
+  const { service, id } = desk();
+  const other = service.createTask({
+    id: 'other',
+    principalId: 'user-8',
+    tenantId: 'acme',
+    grants: [{ tool: 'ticket_read', resources: ['*'] }],
+    budget: { maxCalls: 1, ttlMs: 60_000 },
+  });
+  const decision = await service.decide(id, { tool: 'ticket_read', args: { id: '42' } });
+  await assert.rejects(service.report(other.taskId, decision.actionId, { outcome: 'succeeded' }), {
+    code: 'ACTION_NOT_FOUND',
+  });
+  assert.equal(service.status(id).concurrent, 1);
+});
+
+test('a task expires on time and is forgotten once its last lease could have ended', async () => {
+  let now = 1_000_000;
+  const clock = () => now;
+  const loaded = load(config({ service: { leaseMs: 1_000 } }), { clock });
+  const created = loaded.service.createTask({
+    principalId: 'user-7',
+    tenantId: 'acme',
+    grants: [{ tool: 'ticket_read', resources: ['ticket:42'] }],
+    budget: { maxCalls: 5, ttlMs: 5_000 },
+  });
+  assert.match(created.taskId, /^[0-9a-f-]{36}$/);
+  assert.equal(created.deadline, 1_005_000);
+  assert.equal(loaded.service.authenticate(created.token), created.taskId);
+  now += 5_000;
+  assert.equal(
+    (await loaded.service.decide(created.taskId, { tool: 'ticket_read', args: { id: '42' } })).code,
+    'TASK_EXPIRED',
+  );
+  now += 1_000;
+  assert.equal(loaded.service.authenticate(created.token), created.taskId, 'the sweep runs on the next task lookup');
+  assert.throws(() => loaded.service.status(created.taskId), { code: 'TASK_NOT_FOUND' });
+  assert.equal(loaded.service.authenticate(created.token), undefined);
+});
+
+test('task options are validated with the failing field named', () => {
+  const { service } = desk();
+  const base = { principalId: 'p', tenantId: 't', grants: [], budget: { maxCalls: 1, ttlMs: 1_000 } };
+  assert.throws(() => service.createTask({ ...base, id: 'has space' }), { code: 'REQUEST_INVALID', detail: 'id' });
+  assert.throws(() => service.createTask({ ...base, budget: { maxCalls: 1, ttlMs: 0 } }), { detail: 'budget/ttlMs' });
+  assert.throws(() => service.createTask({ ...base, budget: { maxCalls: 1, ttlMs: 9e15 } }), {
+    detail: 'budget/ttlMs',
+  });
+  assert.throws(() => service.createTask({ ...base, grants: [{ tool: 'x', resources: [] }] }), {
+    detail: 'grants/0/resources',
+  });
+  assert.throws(() => service.createTask({ ...base, id: 'triage-42' }), { code: 'TASK_EXISTS' });
+  assert.equal(service.authenticate('agd_short'), undefined);
+});
+
+test('only tools built by the service can be decided; a tool with its own handler is not run', async () => {
+  const guard = new AgentGuard();
+  const service = new DecisionService({ guard });
+  assert.throws(() => service.tool({ name: 'x', description: 'x', resolve: () => ({}), execute() {} }), {
+    code: 'INVALID_OPTIONS',
+    detail: 'execute',
+  });
+  let ran = false;
+  registerApprovedTools(guard, [
+    {
+      name: 'local',
+      description: 'Runs in process',
+      resolve: () => ({ resourceId: 'r', tenantId: 't' }),
+      execute: () => {
+        ran = true;
+        return { value: 1 };
+      },
+    },
+  ]);
+  const { taskId } = service.createTask({
+    principalId: 'p',
+    tenantId: 't',
+    grants: [{ tool: 'local', resources: ['r'] }],
+    budget: { maxCalls: 1, ttlMs: 10_000 },
+  });
+  assert.equal((await service.decide(taskId, { tool: 'local' })).code, 'TOOL_UNKNOWN');
+  assert.equal(ran, false);
+  assert.throws(() => new DecisionService({ guard, leaseMs: 10 }), { code: 'INVALID_OPTIONS', detail: 'leaseMs' });
+});
+
+test('configuration errors name the JSON Pointer of the first wrong value', () => {
+  const bad = (change, pointer) => {
+    const value = config();
+    change(value);
+    assert.throws(
+      () => loadDecisionConfig(value),
+      err => err instanceof DecisionError && err.detail === pointer,
+      pointer,
+    );
+  };
+  bad(v => (v.version = 2), '/version');
+  bad(v => (v.tools[0].resource = 'ticket:{missing}'), '/tools/0/resource');
+  bad(v => (v.tools[0].resource = 'ticket:{id'), '/tools/0/resource');
+  bad(v => (v.tools[0].extra = true), '/tools/0/extra');
+  bad(v => (v.tools[1].name = 'ticket_read'), '/tools/1/name');
+  bad(v => delete v.tools[3].recipient, '/tools/3/recipient');
+  bad(v => (v.tools[3].sendsExternal = false), '/tools/3/sendsExternal');
+  bad(v => (v.tools[0].inputSchema = { type: 'string' }), '/tools/0/inputSchema/type');
+  bad(v => (v.policies = { denyTools: ['nope'] }), '/policies/denyTools/0');
+  bad(v => (v.policies = { withinHours: [{ timeZone: 'Mars/Base', from: 9, to: 17 }] }), '/policies/withinHours/0');
+  bad(v => (v.secretEnv = ['MISSING']), '/secretEnv/0');
+  bad(v => (v.service = { leaseMs: 5 }), '/service/leaseMs');
+  bad(v => (v.pinned = { ticket_read: 'sha256:0' }), '/pinned (ticket_read, ticket_close, customer_read, mail_send)');
+});
+
+test('policies from the configuration apply: deny, approval for external calls and rate limits', async () => {
+  const { service, id } = desk({
+    config: {
+      policies: {
+        denyTools: ['customer_read'],
+        requireApprovalForExternal: true,
+        rateLimits: [{ tools: ['ticket_read'], max: 1, windowMs: 60_000 }],
+      },
+    },
+  });
+  assert.equal((await service.decide(id, { tool: 'customer_read', args: { id: '42' } })).code, 'POLICY_DENIED');
+  assert.equal(
+    (await service.decide(id, { tool: 'mail_send', args: { to: 'customer@example.com', body: 'x' } })).decision,
+    'require_approval',
+  );
+  const first = await service.decide(id, { tool: 'ticket_read', args: { id: '42' } });
+  await service.report(id, first.actionId, { outcome: 'succeeded' });
+  assert.equal((await service.decide(id, { tool: 'ticket_read', args: { id: '42' } })).code, 'POLICY_DENIED');
+});
+
+test('fingerprints change when a resource template changes, and pins catch it', () => {
+  const one = loadDecisionConfig(config());
+  const changed = config();
+  changed.tools[0].resource = 'ticket:{id}:any';
+  const two = loadDecisionConfig(changed);
+  assert.notEqual(one.fingerprints.ticket_read, two.fingerprints.ticket_read);
+  assert.equal(one.fingerprints.ticket_close, two.fingerprints.ticket_close);
+  assert.doesNotThrow(() => loadDecisionConfig(config({ pinned: one.fingerprints })));
+});
+
+// ---------------------------------------------------------------- HTTP
+
+async function serve(options = {}) {
+  const loaded = load(config(options.config));
+  const adminToken = randomBytes(32).toString('base64url');
+  const server = await startDecisionServer({ service: loaded.service, adminToken, ...options.server });
+  const call = async (route, body, token, headers = {}) => {
+    const response = await fetch(`${server.url}${route}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+        ...headers,
+      },
+      body: typeof body === 'string' ? body : JSON.stringify(body ?? {}),
+    });
+    return { status: response.status, body: await response.json(), headers: response.headers };
+  };
+  return { ...loaded, server, adminToken, call };
+}
+
+test('HTTP: the whole flow with an admin token and a task token', async t => {
+  const { server, adminToken, call } = await serve();
+  t.after(() => server.close());
+  const created = await call(
+    '/v1/admin/create-task',
+    {
+      id: 'web-1',
+      principalId: 'user-7',
+      tenantId: 'acme',
+      grants: [
+        { tool: 'ticket_read', resources: ['ticket:42'] },
+        { tool: 'ticket_close', resources: ['ticket:42'] },
+      ],
+      budget: { maxCalls: 5, ttlMs: 60_000 },
+    },
+    adminToken,
+  );
+  assert.equal(created.status, 200);
+  assert.match(created.body.token, /^agd_[A-Za-z0-9_-]{43}$/);
+  assert.equal(created.headers.get('cache-control'), 'no-store');
+  const token = created.body.token;
+  const allowed = await call('/v1/decide', { tool: 'ticket_read', args: { id: '42' } }, token);
+  assert.equal(allowed.status, 200);
+  assert.equal(allowed.body.decision, 'allow');
+  const reported = await call('/v1/report', { actionId: allowed.body.actionId, outcome: 'succeeded' }, token);
+  assert.deepEqual(reported.body, { status: 'succeeded', charged: 0 });
+  const denied = await call('/v1/decide', { tool: 'ticket_read', args: { id: '7' } }, token);
+  assert.equal(denied.status, 200);
+  assert.equal(denied.body.code, 'GRANT_DENIED');
+  const asked = await call('/v1/decide', { tool: 'ticket_close', args: { id: '42' } }, token);
+  assert.equal(asked.body.decision, 'require_approval');
+  const pending = await call('/v1/admin/pending', {}, adminToken);
+  assert.equal(pending.body.pending.length, 1);
+  assert.equal(pending.body.pending[0].taskId, 'web-1');
+  const approved = await call('/v1/admin/approve', { actionId: asked.body.actionId, approverId: 'lead-3' }, adminToken);
+  assert.equal(approved.status, 200);
+  const collected = await call('/v1/wait', { actionId: asked.body.actionId, timeoutMs: 1_000 }, token);
+  assert.equal(collected.body.decision, 'allow');
+  const own = await call('/v1/task', {}, token);
+  assert.equal(own.body.calls, 2);
+  assert.equal(own.body.id, 'web-1');
+  const status = await call('/v1/admin/task-status', { taskId: 'web-1' }, adminToken);
+  assert.equal(status.body.concurrent, 1);
+  assert.deepEqual((await call('/v1/admin/revoke-task', { taskId: 'web-1' }, adminToken)).body, { revoked: true });
+  assert.equal(
+    (await call('/v1/decide', { tool: 'ticket_read', args: { id: '42' } }, token)).body.code,
+    'TASK_REVOKED',
+  );
+});
+
+test('HTTP: requests without the right credential, method, route or body are refused', async t => {
+  const { server, adminToken, call, service } = await serve();
+  t.after(() => server.close());
+  const { token } = service.createTask({
+    principalId: 'p',
+    tenantId: 'acme',
+    grants: [{ tool: 'ticket_read', resources: ['ticket:42'] }],
+    budget: { maxCalls: 5, ttlMs: 60_000 },
+  });
+  const expectError = (response, status, code) => {
+    assert.equal(response.status, status, code);
+    assert.equal(response.body.error.code, code);
+  };
+  expectError(await call('/v1/decide', { tool: 'ticket_read' }), 401, 'UNAUTHENTICATED');
+  expectError(await call('/v1/decide', { tool: 'ticket_read' }, 'agd_' + 'x'.repeat(43)), 401, 'UNAUTHENTICATED');
+  expectError(await call('/v1/admin/pending', {}, token), 401, 'UNAUTHENTICATED');
+  expectError(await call('/v1/decide', { tool: 'ticket_read' }, adminToken), 401, 'UNAUTHENTICATED');
+  expectError(
+    await call('/v1/decide', { tool: 'ticket_read' }, token, { origin: 'https://evil.example' }),
+    403,
+    'REQUEST_DENIED',
+  );
+  expectError(
+    await call('/v1/decide', { tool: 'ticket_read' }, token, { 'sec-fetch-site': 'cross-site' }),
+    403,
+    'REQUEST_DENIED',
+  );
+  expectError(await call('/v1/nope', {}, token), 404, 'ROUTE_NOT_FOUND');
+  expectError(await call('/v1/decide', 'not json', token), 400, 'REQUEST_INVALID');
+  expectError(await call('/v1/decide', '[1]', token), 400, 'REQUEST_INVALID');
+  expectError(await call('/v1/decide', { tool: 'ticket_read', extra: 1 }, token), 400, 'REQUEST_INVALID');
+  expectError(
+    await call('/v1/decide', { tool: 'ticket_read' }, token, { 'content-type': 'text/plain' }),
+    400,
+    'REQUEST_INVALID',
+  );
+  expectError(await call('/v1/report', { actionId: 'nope', outcome: 'succeeded' }, token), 404, 'ACTION_NOT_FOUND');
+  expectError(
+    await call('/v1/decide', { tool: 'ticket_read', args: { id: 'x'.repeat(1_100_000) } }, token),
+    413,
+    'REQUEST_TOO_LARGE',
+  );
+  const get = await fetch(`${server.url}/v1/decide`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(get.status, 403);
+});
+
+test('HTTP: each token has its own request window, and admin keeps slots', async t => {
+  const { server, call, service, adminToken } = await serve({ server: { requestsPerMinutePerCredential: 2 } });
+  t.after(() => server.close());
+  const { token } = service.createTask({
+    principalId: 'p',
+    tenantId: 'acme',
+    grants: [{ tool: 'ticket_read', resources: ['ticket:42'] }],
+    budget: { maxCalls: 5, ttlMs: 60_000 },
+  });
+  assert.equal((await call('/v1/task', {}, token)).status, 200);
+  assert.equal((await call('/v1/task', {}, token)).status, 200);
+  const limited = await call('/v1/task', {}, token);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.body.error.retryable, true);
+  assert.equal((await call('/v1/admin/pending', {}, adminToken)).status, 200);
+});
+
+test('HTTP: server options are checked before listening', async () => {
+  const { service } = loadDecisionConfig(config());
+  await assert.rejects(startDecisionServer({ service, adminToken: 'short' }), { detail: 'adminToken' });
+  await assert.rejects(
+    startDecisionServer({ service, adminToken: randomBytes(32).toString('base64url'), host: 'example.com' }),
+    { detail: 'host' },
+  );
+});
+
+// ---------------------------------------------------------------- CLI
+
+function cli(args, env = {}) {
+  return spawnSync(process.execPath, [CLI, ...args], {
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, ...env },
+    timeout: 20_000,
+  });
+}
+function configFile(value) {
+  const dir = mkdtempSync(join(tmpdir(), 'agd-'));
+  const file = join(dir, 'decide.json');
+  writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+  return file;
+}
+
+test('CLI: --check validates and prints fingerprints; errors name the pointer', () => {
+  const ok = cli(['--check', '--config', configFile(config())]);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /4 tool\(s\), configuration valid/);
+  assert.match(ok.stdout, /ticket_read {2}sha256:[0-9a-f]{64}/);
+  const broken = config();
+  broken.tools[0].resource = 'ticket:{nope}';
+  const bad = cli(['--check', '--config', configFile(broken)]);
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /invalid configuration at \/tools\/0\/resource/);
+  const notJson = cli(['--check', '--config', configFile('{')]);
+  assert.match(notJson.stderr, /not valid JSON/);
+  const absent = cli(['--check', '--config', '/nonexistent/decide.json']);
+  assert.match(absent.stderr, /file not found/);
+});
+
+test('CLI: serving needs an admin token from the environment, never the command line', () => {
+  const file = configFile(config());
+  const none = cli(['--config', file]);
+  assert.equal(none.status, 2);
+  assert.match(none.stderr, /set AGENT_GUARD_ADMIN_TOKEN/);
+  const weak = cli(['--config', file], { AGENT_GUARD_ADMIN_TOKEN: 'abc' });
+  assert.match(weak.stderr, /43-256 base64url characters/);
+  const token = cli(['--new-token']);
+  assert.match(token.stdout.trim(), /^[A-Za-z0-9_-]{43}$/);
+  const unknown = cli(['--token', 'x']);
+  assert.equal(unknown.status, 2);
+  assert.match(cli(['--help']).stdout, /Usage: agent-guard-decide/);
+  assert.match(cli(['--version']).stdout.trim(), /^\d+\.\d+\.\d+$/);
+});

@@ -1,0 +1,389 @@
+import { AgentGuard, type Json, type Policy, type ResolvedAction, type TaskIdentity } from '@shieldaai/agent-guard';
+import { jsonSchemaParser } from './json-schema.js';
+import {
+  combinePolicies,
+  denyTools,
+  requireApprovalAfterUntrusted,
+  requireApprovalForExternal,
+  requireApprovalForTools,
+  withinHours,
+} from './policies.js';
+import { RateLimiter, type RateLimitRule } from './rate-limit.js';
+import { registerApprovedTools } from './tools.js';
+import { DecisionError, DecisionService, type DecisionServiceOptions, type DecisionToolDefinition } from './decide.js';
+
+/**
+ * A decision service described in JSON, for hosts that are not written in JavaScript. Tools
+ * are declared rather than coded: the resource a call touches is built from its arguments
+ * with a template such as `ticket:{id}`. The schema is
+ * `schemas/agent-guard-decide-config-v1.schema.json`.
+ */
+export interface DecisionConfig {
+  version: 1;
+  tools: readonly DecisionToolConfig[];
+  policies?: DecisionPolicyConfig;
+  /** untrustedContext for tools that do not set it. Default `allow`. */
+  untrustedContextDefault?: 'allow' | 'require_approval' | 'deny';
+  /** Names of environment variables whose values must never leave in an external call's arguments. */
+  secretEnv?: readonly string[];
+  /** Expected tool fingerprints by name. A tool that differs, or has no pin when pins are given, stops the start. */
+  pinned?: Readonly<Record<string, string>>;
+  service?: Omit<DecisionServiceOptions, 'guard' | 'clock'>;
+}
+/** One declared tool. */
+export interface DecisionToolConfig {
+  name: string;
+  description: string;
+  /** A JSON Schema object; arguments are checked against it before anything else. */
+  inputSchema: { readonly [key: string]: Json };
+  /**
+   * The resource the call touches, checked against the task's grants. `{field}` or
+   * `{field.sub}` inserts a string or integer argument; the top-level field must be required
+   * by the schema. Without placeholders the resource is fixed.
+   */
+  resource: string;
+  /** The call sends data outside the trust boundary; it then needs `recipient`. Default false. */
+  external?: boolean;
+  /** Template for where an external call sends data, checked against the task's allowed recipients. */
+  recipient?: string;
+  /** The call reads sensitive data, which blocks later external calls in the task. Default false. */
+  sensitive?: boolean;
+  requiresApproval?: boolean;
+  maxCost?: number;
+  readsUntrusted?: boolean;
+  untrustedContext?: 'allow' | 'require_approval' | 'deny';
+  sendsExternal?: boolean;
+  /** Recorded in the fingerprint, not interpreted. */
+  metadata?: Json;
+}
+/** Built-in policies, combined so that the most restrictive answer wins. */
+export interface DecisionPolicyConfig {
+  denyTools?: readonly string[];
+  requireApprovalForTools?: readonly string[];
+  requireApprovalForExternal?: boolean;
+  requireApprovalAfterUntrusted?: boolean | { except?: readonly string[] };
+  withinHours?: readonly {
+    timeZone: string;
+    days?: readonly number[];
+    from: number;
+    to: number;
+    outside?: 'deny' | 'require_approval';
+    tools?: readonly string[];
+  }[];
+  rateLimits?: readonly RateLimitRule[];
+}
+
+/** What `loadDecisionConfig()` builds. */
+export interface LoadedDecisionConfig {
+  readonly guard: AgentGuard;
+  readonly service: DecisionService;
+  /** Fingerprint of each registered tool, by name. */
+  readonly fingerprints: Readonly<Record<string, string>>;
+}
+
+const TOP_KEYS = new Set([
+  '$schema',
+  'version',
+  'tools',
+  'policies',
+  'untrustedContextDefault',
+  'secretEnv',
+  'pinned',
+  'service',
+]);
+const TOOL_KEYS = new Set([
+  'name',
+  'description',
+  'inputSchema',
+  'resource',
+  'external',
+  'recipient',
+  'sensitive',
+  'requiresApproval',
+  'maxCost',
+  'readsUntrusted',
+  'untrustedContext',
+  'sendsExternal',
+  'metadata',
+]);
+const POLICY_KEYS = new Set([
+  'denyTools',
+  'requireApprovalForTools',
+  'requireApprovalForExternal',
+  'requireApprovalAfterUntrusted',
+  'withinHours',
+  'rateLimits',
+]);
+const SERVICE_KEYS = new Set([
+  'leaseMs',
+  'maxTaskTtlMs',
+  'maxTasks',
+  'maxPending',
+  'maxPendingPerTask',
+  'maxWaitMs',
+  'approvalTtlMs',
+]);
+const MODES = new Set(['allow', 'require_approval', 'deny']);
+const NAME = /^[A-Za-z0-9_.:-]{1,128}$/;
+const PLACEHOLDER = /\{([^{}]*)\}/g;
+const PATH = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,7}$/;
+const ENV = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+type Obj = { readonly [key: string]: unknown };
+function wrong(pointer: string): never {
+  throw new DecisionError('INVALID_OPTIONS', pointer);
+}
+function object(value: unknown, pointer: string, keys?: ReadonlySet<string>): Obj {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) wrong(pointer);
+  if (keys) for (const key of Object.keys(value)) if (!keys.has(key)) wrong(`${pointer}/${escape(key)}`);
+  return value as Obj;
+}
+function escape(key: string): string {
+  return key.replace(/~/g, '~0').replace(/\//g, '~1');
+}
+function optionalBoolean(value: unknown, pointer: string): boolean | undefined {
+  if (value !== undefined && typeof value !== 'boolean') wrong(pointer);
+  return value as boolean | undefined;
+}
+function stringList(value: unknown, pointer: string): string[] {
+  if (!Array.isArray(value) || value.some(item => typeof item !== 'string' || item.length === 0)) wrong(pointer);
+  return [...(value as string[])];
+}
+
+/** The placeholders in a template; throws on a malformed one. */
+function placeholders(template: string, pointer: string): string[] {
+  if (template.length === 0 || template.length > 1024) wrong(pointer);
+  const found: string[] = [];
+  for (const match of template.matchAll(PLACEHOLDER)) {
+    if (!PATH.test(match[1]!)) wrong(pointer);
+    found.push(match[1]!);
+  }
+  // Braces left after removing well-formed placeholders mean a typo such as `{id`.
+  if (/[{}]/.test(template.replace(PLACEHOLDER, ''))) wrong(pointer);
+  return found;
+}
+
+/** Builds the value of a template from parsed arguments. A missing or non-scalar value fails the call. */
+function fill(template: string, args: Json): string {
+  return template.replace(PLACEHOLDER, (_whole, path: string) => {
+    let value: unknown = args;
+    for (const key of path.split('.')) {
+      if (value === null || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, key))
+        throw Object.assign(new Error('Template value missing'), { code: 'TEMPLATE_VALUE_MISSING' });
+      value = (value as Obj)[key];
+    }
+    if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
+    if (typeof value === 'string' && value.length > 0 && value.length <= 512) return value;
+    throw Object.assign(new Error('Template value invalid'), { code: 'TEMPLATE_VALUE_INVALID' });
+  });
+}
+
+function toolDefinition(value: unknown, index: number): DecisionToolDefinition {
+  const pointer = `/tools/${index}`;
+  const tool = object(value, pointer, TOOL_KEYS);
+  if (typeof tool.name !== 'string' || !NAME.test(tool.name)) wrong(`${pointer}/name`);
+  if (typeof tool.description !== 'string' || tool.description.trim() === '') wrong(`${pointer}/description`);
+  const schema = object(tool.inputSchema, `${pointer}/inputSchema`);
+  if (schema.type !== 'object') wrong(`${pointer}/inputSchema/type`);
+  let parse: (input: Json) => Json;
+  try {
+    parse = jsonSchemaParser(schema);
+  } catch {
+    wrong(`${pointer}/inputSchema`);
+  }
+  const required = new Set(Array.isArray(schema.required) ? (schema.required as unknown[]) : []);
+  if (typeof tool.resource !== 'string') wrong(`${pointer}/resource`);
+  const resource = tool.resource;
+  const external = optionalBoolean(tool.external, `${pointer}/external`) ?? false;
+  const recipient = tool.recipient;
+  if (recipient !== undefined && typeof recipient !== 'string') wrong(`${pointer}/recipient`);
+  if (external !== (recipient !== undefined)) wrong(`${pointer}/${external ? 'recipient' : 'external'}`);
+  for (const [field, template] of [
+    ['resource', resource],
+    ['recipient', recipient],
+  ] as const) {
+    if (template === undefined) continue;
+    for (const path of placeholders(template, `${pointer}/${field}`))
+      if (!required.has(path.split('.')[0])) wrong(`${pointer}/${field}`);
+  }
+  const sensitive = optionalBoolean(tool.sensitive, `${pointer}/sensitive`) ?? false;
+  const sendsExternal = optionalBoolean(tool.sendsExternal, `${pointer}/sendsExternal`);
+  if (sendsExternal === false && external) wrong(`${pointer}/sendsExternal`);
+  const requiresApproval = optionalBoolean(tool.requiresApproval, `${pointer}/requiresApproval`);
+  const readsUntrusted = optionalBoolean(tool.readsUntrusted, `${pointer}/readsUntrusted`);
+  if (tool.maxCost !== undefined && (!Number.isSafeInteger(tool.maxCost) || (tool.maxCost as number) < 0))
+    wrong(`${pointer}/maxCost`);
+  if (tool.untrustedContext !== undefined && !MODES.has(tool.untrustedContext as string))
+    wrong(`${pointer}/untrustedContext`);
+  const resolve = (args: Json, task: Readonly<TaskIdentity>): ResolvedAction => ({
+    resourceId: fill(resource, args),
+    // A template cannot look up who owns a resource: the task's own tenant is the only answer.
+    tenantId: task.tenantId,
+    ...(external ? { external: true, recipient: fill(recipient as string, args) } : {}),
+    ...(sensitive ? { sensitive: true } : {}),
+  });
+  return {
+    name: tool.name,
+    description: tool.description,
+    inputSchema: schema as Json,
+    // The fingerprint covers the templates and flags, so changing how a resource is named
+    // needs a new approval, as changing the schema does.
+    metadata: {
+      decide: {
+        resource,
+        ...(recipient === undefined ? {} : { recipient }),
+        external,
+        sensitive,
+      },
+      ...(tool.metadata === undefined ? {} : { tool: tool.metadata as Json }),
+    },
+    ...(requiresApproval === undefined ? {} : { requiresApproval }),
+    ...(tool.maxCost === undefined ? {} : { maxCost: tool.maxCost as number }),
+    ...(readsUntrusted === undefined ? {} : { readsUntrusted }),
+    ...(tool.untrustedContext === undefined
+      ? {}
+      : { untrustedContext: tool.untrustedContext as 'allow' | 'require_approval' | 'deny' }),
+    ...(sendsExternal === undefined ? {} : { sendsExternal }),
+    parse: parse!,
+    resolve,
+  };
+}
+
+function policyFrom(value: unknown, names: ReadonlySet<string>, clock: () => number) {
+  const policies: Policy[] = [];
+  let limiter: RateLimiter | undefined;
+  if (value === undefined) return { policies, limiter };
+  const config = object(value, '/policies', POLICY_KEYS);
+  const known = (list: string[], pointer: string) => {
+    list.forEach((name, index) => {
+      if (!names.has(name)) wrong(`${pointer}/${index}`);
+    });
+    return list;
+  };
+  if (config.denyTools !== undefined)
+    policies.push(denyTools(known(stringList(config.denyTools, '/policies/denyTools'), '/policies/denyTools')));
+  if (config.requireApprovalForTools !== undefined)
+    policies.push(
+      requireApprovalForTools(
+        known(
+          stringList(config.requireApprovalForTools, '/policies/requireApprovalForTools'),
+          '/policies/requireApprovalForTools',
+        ),
+      ),
+    );
+  if (optionalBoolean(config.requireApprovalForExternal, '/policies/requireApprovalForExternal'))
+    policies.push(requireApprovalForExternal());
+  const afterUntrusted = config.requireApprovalAfterUntrusted;
+  if (afterUntrusted === true) policies.push(requireApprovalAfterUntrusted());
+  else if (afterUntrusted !== undefined && afterUntrusted !== false) {
+    const options = object(afterUntrusted, '/policies/requireApprovalAfterUntrusted', new Set(['except']));
+    const except =
+      options.except === undefined
+        ? []
+        : known(
+            stringList(options.except, '/policies/requireApprovalAfterUntrusted/except'),
+            '/policies/requireApprovalAfterUntrusted/except',
+          );
+    policies.push(requireApprovalAfterUntrusted({ except }));
+  }
+  if (config.withinHours !== undefined) {
+    if (!Array.isArray(config.withinHours)) wrong('/policies/withinHours');
+    config.withinHours.forEach((rule, index) => {
+      const pointer = `/policies/withinHours/${index}`;
+      const options = object(rule, pointer, new Set(['timeZone', 'days', 'from', 'to', 'outside', 'tools']));
+      if (options.tools !== undefined) known(stringList(options.tools, `${pointer}/tools`), `${pointer}/tools`);
+      try {
+        policies.push(withinHours({ ...(options as Parameters<typeof withinHours>[0]), clock }));
+      } catch {
+        wrong(pointer);
+      }
+    });
+  }
+  if (config.rateLimits !== undefined) {
+    if (!Array.isArray(config.rateLimits) || config.rateLimits.length === 0) wrong('/policies/rateLimits');
+    config.rateLimits.forEach((rule, index) => {
+      const pointer = `/policies/rateLimits/${index}`;
+      const options = object(rule, pointer, new Set(['tools', 'max', 'windowMs', 'per', 'over']));
+      if (options.tools !== undefined) known(stringList(options.tools, `${pointer}/tools`), `${pointer}/tools`);
+      try {
+        new RateLimiter([options as unknown as RateLimitRule]);
+      } catch {
+        wrong(pointer);
+      }
+    });
+    limiter = new RateLimiter(config.rateLimits as RateLimitRule[], { clock });
+    policies.push(limiter.policy);
+  }
+  return { policies, limiter };
+}
+
+/**
+ * Validates a parsed JSON configuration and builds the guard and decision service it
+ * describes, with every tool registered and approved. Throws INVALID_OPTIONS with a JSON
+ * Pointer to the first wrong value. `env` supplies the values named in `secretEnv`.
+ */
+export function loadDecisionConfig(
+  value: unknown,
+  options: { env?: Readonly<Record<string, string | undefined>>; clock?: () => number } = {},
+): LoadedDecisionConfig {
+  const config = object(value, '', TOP_KEYS);
+  if (config.version !== 1) wrong('/version');
+  if (!Array.isArray(config.tools) || config.tools.length === 0 || config.tools.length > 1_000) wrong('/tools');
+  const clock = options.clock ?? Date.now;
+  const definitions = config.tools.map((tool, index) => toolDefinition(tool, index));
+  const names = new Set<string>();
+  definitions.forEach((definition, index) => {
+    if (names.has(definition.name)) wrong(`/tools/${index}/name`);
+    names.add(definition.name);
+  });
+  if (config.untrustedContextDefault !== undefined && !MODES.has(config.untrustedContextDefault as string))
+    wrong('/untrustedContextDefault');
+  const secretValues: string[] = [];
+  if (config.secretEnv !== undefined) {
+    const env = options.env ?? {};
+    stringList(config.secretEnv, '/secretEnv').forEach((name, index) => {
+      const secret = ENV.test(name) ? env[name] : undefined;
+      if (typeof secret !== 'string' || secret.length < 8) wrong(`/secretEnv/${index}`);
+      secretValues.push(secret);
+    });
+  }
+  let pinned: Record<string, string> | undefined;
+  if (config.pinned !== undefined) {
+    const pins = object(config.pinned, '/pinned');
+    for (const [name, pin] of Object.entries(pins))
+      if (typeof pin !== 'string' || !names.has(name)) wrong(`/pinned/${escape(name)}`);
+    pinned = pins as Record<string, string>;
+  }
+  const serviceOptions = config.service === undefined ? {} : object(config.service, '/service', SERVICE_KEYS);
+  const { policies, limiter } = policyFrom(config.policies, names, clock);
+  const guard = new AgentGuard({
+    clock,
+    ...(policies.length === 0 ? {} : { policy: policies.length === 1 ? policies[0]! : combinePolicies(...policies) }),
+    ...(limiter === undefined ? {} : { onDecision: limiter.hook }),
+    ...(secretValues.length === 0 ? {} : { secretValues }),
+    ...(config.untrustedContextDefault === undefined
+      ? {}
+      : { untrustedContextDefault: config.untrustedContextDefault as 'allow' | 'require_approval' | 'deny' }),
+  });
+  let service: DecisionService;
+  try {
+    service = new DecisionService({ guard, clock, ...(serviceOptions as Omit<DecisionServiceOptions, 'guard'>) });
+  } catch (error) {
+    if (error instanceof DecisionError && error.detail !== undefined) wrong(`/service/${error.detail}`);
+    throw error;
+  }
+  let fingerprints: Readonly<Record<string, string>>;
+  try {
+    fingerprints = registerApprovedTools(
+      guard,
+      definitions.map(definition => service.tool(definition)),
+      pinned === undefined ? {} : { pinned },
+    );
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 'TOOL_PIN_MISMATCH')
+      throw new DecisionError('INVALID_OPTIONS', `/pinned (${(error as { detail?: string }).detail ?? ''})`);
+    // The guard rejected a definition the checks above let through.
+    throw new DecisionError('INVALID_OPTIONS', '/tools');
+  }
+  return Object.freeze({ guard, service, fingerprints });
+}
