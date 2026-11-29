@@ -30,6 +30,18 @@ export {
   TOOL_NAME,
   TOOL_VERSION,
 } from './report.js';
+export { formatGitlabCodeQuality, formatGitlabSast, formatBackstage, isEntityRef, ownerRef } from './integrations.js';
+export type { BackstageOptions } from './integrations.js';
+export {
+  findRepos,
+  scanRepos,
+  formatReposText,
+  formatReposJson,
+  formatReposInventory,
+  formatReposMarkdown,
+  MAX_REPOS,
+} from './repos.js';
+export type { RepoResult } from './repos.js';
 export { importSarif } from './sarif-import.js';
 export { planFixes, formatDiff, OverlaySource } from './fix.js';
 export type { FileEdit, FixPlan } from './fix.js';

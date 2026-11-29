@@ -27,6 +27,7 @@ import {
 } from './config.js';
 import { diffScans, scan, type ScanDiff, type ScanOptions } from './scan.js';
 import {
+  escapeMd,
   formatInventory,
   formatJson,
   formatMarkdown,
@@ -46,6 +47,11 @@ import { formatDiff, planFixes } from './fix.js';
 import { RULES } from './rules/index.js';
 import type { TextFile } from './model.js';
 import { oneLine } from './text.js';
+import { formatBackstage, formatGitlabCodeQuality, formatGitlabSast, isEntityRef } from './integrations.js';
+import { formatReposInventory, formatReposJson, formatReposMarkdown, formatReposText, scanRepos } from './repos.js';
+
+const FORMATS = ['text', 'json', 'sarif', 'markdown', 'inventory', 'gitlab', 'gitlab-sast', 'backstage'];
+const REPOS_FORMATS = ['text', 'json', 'markdown', 'inventory'];
 
 const MAX_INPUT_BYTES = 16 * 1024 * 1024;
 
@@ -70,11 +76,12 @@ Reads files only and never runs repository code; no network calls unless you ask
 
 Common options:
   --base <git-ref>                     Pull-request mode: report only what the change made worse
-  --format <text|markdown|sarif|json|inventory>  Output format (default: text)
+  --format <text|markdown|sarif|json|inventory>  Output format (default: text; more in --help-all)
   --output <file>                      Write the report to a file instead of stdout
   --fail-on <severity|none>            Exit 1 at or above this severity (default: high)
   --fix-dry-run                        Print safe fixes as a diff (--fix writes them)
   --include-user                       Also read your own ~/.claude, ~/.codex and ~/.gemini settings
+  --repos <dir>                        Scan every git checkout in <dir>: one table for many repositories
   --mcp [root]                         Run the read-only MCP server (stdio); must be the first argument
   --list-rules                         Print every rule and exit
   --help-all                           Every option: baselines, Agent Guard and live evidence,
@@ -95,9 +102,19 @@ Reads files only: it never runs repository code. It makes no network calls unles
 for live evidence with --live or --agent-map-url, or for branch rules with --github-repo.
 
 Output:
-  --format <text|json|sarif|markdown|inventory>  Output format (default: text)
+  --format <format>                    text (default), json, sarif (GitHub code scanning), markdown
+                                       (a PR comment), inventory (an auditor's export), gitlab (GitLab
+                                       Code Quality), gitlab-sast (GitLab security report) or
+                                       backstage (Backstage catalog entities)
   --output <file>                      Write the report to a file instead of stdout
+  --catalog-component <ref>            backstage: the component the agents belong to
+                                       (default component:default/<folder name>)
+  --catalog-owner <ref>                backstage: owner of agents without a review record (default unknown)
   --list-rules                         Print every rule and exit
+
+Many repositories:
+  --repos <dir>                        Scan every git checkout directly in <dir>, each with its own
+                                       .agc.yaml; --format text, json, markdown or inventory
 
 Gating:
   --fail-on <severity|none>            Exit 1 at or above this severity (default: high, or fail_on in .agc.yaml)
@@ -277,6 +294,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         version: { type: 'boolean', default: false },
         help: { type: 'boolean', default: false },
         'help-all': { type: 'boolean', default: false },
+        repos: { type: 'string' },
+        'catalog-component': { type: 'string' },
+        'catalog-owner': { type: 'string' },
       },
     });
   } catch (error) {
@@ -316,7 +336,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   };
   if (positionals.length > 1) return usage(`Expected at most one path.\n\n${USAGE}`);
   const format = values.format;
-  if (!['text', 'json', 'sarif', 'markdown', 'inventory'].includes(format)) return usage(`Unknown format "${format}".`);
+  if (!FORMATS.includes(format)) return usage(`Unknown format "${format}". Use one of ${FORMATS.join(', ')}.`);
+  for (const option of ['catalog-component', 'catalog-owner'] as const) {
+    const value = values[option];
+    if (value === undefined) continue;
+    if (format !== 'backstage') return usage(`--${option} goes with --format backstage.`);
+    if (!isEntityRef(value))
+      return usage(`--${option} must be a Backstage entity reference, such as group:default/platform.`);
+  }
   const failOnFlag = values['fail-on'];
   if (failOnFlag !== undefined && failOnFlag !== 'none' && !SEVERITY_ORDER.includes(failOnFlag as never))
     return usage(`--fail-on must be one of ${[...SEVERITY_ORDER].reverse().join(', ')}, none.`);
@@ -343,6 +370,18 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     if (others.length)
       return usage(`--hook takes only --fail-on, --min-confidence and a path, not --${others[0]![0]}.`);
     return hook(values, positionals[0], io, env);
+  }
+  if (values.repos !== undefined) {
+    const extra = Object.entries(values).find(
+      ([key, value]) =>
+        !['repos', 'format', 'output', 'fail-on', 'min-confidence'].includes(key) &&
+        value !== false &&
+        !(key === 'format' && value === 'text'),
+    );
+    if (extra) return usage(`--repos scans each repository with its own settings; it does not take --${extra[0]}.`);
+    if (positionals.length) return usage('--repos takes the folder itself: agent-guard-check --repos <dir>.');
+    if (!REPOS_FORMATS.includes(format)) return usage(`--repos writes ${REPOS_FORMATS.join(', ')}, not ${format}.`);
+    return repos(values.repos, format, values, io);
   }
   if (values['github-branch'] !== undefined && !values['github-repo'])
     return usage('--github-branch needs --github-repo.');
@@ -511,7 +550,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     let diff: ScanDiff | undefined;
     // The base is read from git with the same evidence: live and imported findings are not "new".
     if (baseSource) diff = diffScans(scan({ root, ...options, source: baseSource }), head);
-    const report = render(format, head, diff);
+    const report = render(format, head, diff, {
+      ...(values['catalog-component'] ? { component: values['catalog-component'] } : {}),
+      ...(values['catalog-owner'] ? { owner: values['catalog-owner'] } : {}),
+    });
     if (values.output) writePrivate(resolve(io.cwd, values.output), report);
     else io.stdout(report);
     for (const error of head.errors)
@@ -564,7 +606,66 @@ async function hook(
   }
 }
 
-function render(format: string, result: ScanResult, diff: ScanDiff | undefined): string {
+/**
+ * --repos: one scan per checkout. Fails (exit 1) when any repository has a finding at or above
+ * --fail-on; a folder it cannot read is a usage error (exit 2).
+ */
+function repos(
+  dir: string,
+  format: string,
+  values: {
+    readonly output?: string | undefined;
+    readonly 'fail-on'?: string | undefined;
+    readonly 'min-confidence'?: string | undefined;
+  },
+  io: CliIo,
+): number {
+  const root = resolve(io.cwd, dir);
+  let results;
+  try {
+    results = scanRepos(root);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    io.stderr(
+      oneLine(
+        `${TOOL_NAME}: ${code === 'ENOENT' || code === 'ENOTDIR' ? `${dir} is not a folder` : error instanceof Error ? error.message : String(error)}`,
+      ) + '\n',
+    );
+    return 2;
+  }
+  if (!results.length) io.stderr(`note: no git checkouts found directly in ${oneLine(dir)}.\n`);
+  const report =
+    format === 'json'
+      ? formatReposJson(results)
+      : format === 'inventory'
+        ? formatReposInventory(results)
+        : format === 'markdown'
+          ? formatReposMarkdown(results, escapeMd)
+          : formatReposText(results);
+  if (values.output) writePrivate(resolve(io.cwd, values.output), report);
+  else io.stdout(report);
+  // As a scan of each repository alone would: its own fail_on and min_confidence unless the flags say otherwise.
+  return results.some(repo =>
+    shouldFail(
+      repo.result.findings,
+      (values['fail-on'] ?? repo.config.failOn) as FailOn,
+      (values['min-confidence'] ?? repo.config.minConfidence) as Confidence,
+    ),
+  )
+    ? 1
+    : 0;
+}
+
+function render(
+  format: string,
+  result: ScanResult,
+  diff: ScanDiff | undefined,
+  catalog: { component?: string; owner?: string } = {},
+): string {
+  // GitLab compares these reports with the target branch's itself: they carry every finding.
+  if (format === 'gitlab') return formatGitlabCodeQuality(result.findings);
+  if (format === 'gitlab-sast') return formatGitlabSast(result.findings);
+  if (format === 'backstage') return formatBackstage(result, catalog);
   if (format === 'json') return formatJson(result, diff);
   if (format === 'sarif') return formatSarif(result, diff ? diff.added : result.findings);
   if (format === 'markdown') return formatMarkdown(result, diff);
