@@ -540,6 +540,8 @@ export class GitSource implements FileSource {
   readonly #root: string;
   readonly #ref: string;
   #paths: string[] | undefined;
+  #checked = false;
+  #refError: Error | undefined;
 
   constructor(root: string, ref: string) {
     if (!SAFE_REF.test(ref) || ref.includes('..')) throw new Error(`Refusing git ref: ${JSON.stringify(ref)}`);
@@ -549,6 +551,16 @@ export class GitSource implements FileSource {
   }
 
   #git(args: string[], input?: string): Buffer {
+    // Checked once; the error is kept, because readNamed swallows errors and list() must still see it.
+    if (!this.#checked) {
+      this.#checked = true;
+      try {
+        this.#checkRef();
+      } catch (error) {
+        this.#refError = error instanceof Error ? error : new Error(String(error));
+      }
+    }
+    if (this.#refError) throw this.#refError;
     const result = spawnSync('git', ['-C', this.#root, ...args], {
       maxBuffer: 64 * 1024 * 1024,
       ...(input === undefined ? {} : { input }),
@@ -557,6 +569,38 @@ export class GitSource implements FileSource {
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr.toString().trim()}`);
     return result.stdout;
+  }
+
+  /** Stops with a readable message when the ref names nothing here, listing the branches that exist. */
+  #checkRef(): void {
+    const found = spawnSync('git', ['-C', this.#root, 'rev-parse', '--verify', '--quiet', `${this.#ref}^{tree}`], {
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' },
+    });
+    if (found.error) throw found.error;
+    if (found.status === 0) return;
+    const inside = spawnSync('git', ['-C', this.#root, 'rev-parse', '--is-inside-work-tree'], {
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' },
+    });
+    if (inside.status !== 0)
+      throw new Error(`cannot compare with "${this.#ref}": ${this.#root} is not a git repository.`);
+    const refs = spawnSync(
+      'git',
+      ['-C', this.#root, 'for-each-ref', '--count=200', '--format=%(refname:short)', 'refs/heads', 'refs/remotes'],
+      { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' } },
+    );
+    const names =
+      refs.status === 0
+        ? refs.stdout
+            .toString('utf8')
+            .split('\n')
+            .filter(name => name && !/\/HEAD$/.test(name) && name !== 'origin')
+        : [];
+    const shown = names.slice(0, 10).join(', ') + (names.length > 10 ? `, and ${names.length - 10} more` : '');
+    throw new Error(
+      `"${this.#ref}" is not a branch, tag or commit in this repository. ${
+        names.length ? `Branches here: ${shown}.` : 'This repository has no branches yet.'
+      } In CI, fetch the base first (actions/checkout with fetch-depth: 0, or git fetch origin <base>).`,
+    );
   }
 
   list(): readonly string[] {

@@ -353,6 +353,24 @@ export const CASES = [
       '.claude/agents/fix.md': subagent('name: fix\ndescription: fixes\npermissionMode: bypassPermissions'),
     },
   },
+  {
+    id: 'perm7-enable-all-project-servers',
+    rule: 'AGC-PERM-007',
+    expect: true,
+    files: {
+      '.claude/settings.json': settings({}, { enableAllProjectMcpServers: true }),
+      '.mcp.json': mcp({ db: pinned }),
+    },
+  },
+  {
+    id: 'perm7-named-servers',
+    rule: 'AGC-PERM-007',
+    expect: false,
+    files: {
+      '.claude/settings.json': settings({}, { enabledMcpjsonServers: ['db'], enableAllProjectMcpServers: false }),
+      '.mcp.json': mcp({ db: pinned }),
+    },
+  },
 
   // ---- lethal trifecta ----
   {

@@ -7,7 +7,7 @@ import { diffScans, scan } from './scan.js';
 import { safeRelative } from './source.js';
 import { authority, describeLevel } from './authority.js';
 import { RULES } from './rules/index.js';
-import { RULES_URI, TOOL_NAME, TOOL_VERSION } from './report.js';
+import { diffHeadline, RULES_URI, TOOL_NAME, TOOL_VERSION } from './report.js';
 import { CAPABILITIES, CAPABILITY_LABELS, type Finding, type ScanResult } from './types.js';
 
 /**
@@ -165,11 +165,9 @@ export function handleMessage(message: unknown, options: McpServerOptions): Json
           const head = scan({ root: options.root });
           const diff = diffScans(scan({ root: options.root, ref: base }), head);
           const out: string[] = [];
-          out.push(
-            diff.widened.length
-              ? `Authority widened (${diff.widened.length}):`
-              : 'No agent gained authority in this change.',
-          );
+          const [headline, widenedLine] = diffHeadline(diff);
+          out.push(headline!);
+          if (widenedLine) out.push(diff.widened.length ? `Authority widened (${diff.widened.length}):` : widenedLine);
           for (const change of diff.widened)
             out.push(
               `- ${change.agent.name}: ${CAPABILITY_LABELS[change.capability]} ${change.before ? describeLevel(change.before) : 'no'} -> ${describeLevel(change.after)}`,

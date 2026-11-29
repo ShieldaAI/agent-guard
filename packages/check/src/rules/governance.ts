@@ -213,6 +213,7 @@ export const GOVERNANCE_RULES: readonly Rule[] = [
           location: risky[0]!.grant.location,
           subject: 'coverage',
           agent,
+          anchor: 'agent',
           // Both at once, with nothing checking, is an agent that can run anything and send the
           // result anywhere: the gate fails on that reach, whichever setting gave it.
           ...(egress.length && exec.length ? { severity: 'high' as const } : {}),

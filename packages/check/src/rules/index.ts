@@ -56,7 +56,8 @@ export function runRules(
   for (const item of RULES) {
     const report: Report = input => {
       const agentId = input.agent?.id ?? '';
-      const key = fingerprint(item.id, agentId, input.location.file, input.subject);
+      const anchored = input.anchor === 'agent' && input.agent !== undefined;
+      const key = fingerprint(item.id, agentId, anchored ? '' : input.location.file, input.subject);
       // The same finding reported twice keeps the higher severity.
       const earlier = findings.get(key);
       const severity = input.severity ?? item.severity;

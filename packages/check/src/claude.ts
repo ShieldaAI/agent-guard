@@ -35,6 +35,8 @@ export interface ClaudeSettings {
   readonly hooks: readonly Hook[];
   readonly env: readonly { readonly name: string; readonly value: string; readonly location: Location }[];
   readonly enableAllProjectMcpServers: boolean;
+  /** Where `enableAllProjectMcpServers: true` is set. */
+  readonly enableAllProjectMcpServersAt?: Location;
   /** Where `sandbox.enabled: true` is set: Bash runs in a sandbox the scanner does not model. */
   readonly sandbox?: Location;
   /** `autoAllowBashIfSandboxed` (Claude Code defaults it to true). */
@@ -149,6 +151,9 @@ export function parseSettings(path: string, text: string): ClaudeSettings {
     hooks,
     env,
     enableAllProjectMcpServers: data['enableAllProjectMcpServers'] === true,
+    ...(data['enableAllProjectMcpServers'] === true
+      ? { enableAllProjectMcpServersAt: at('"enableAllProjectMcpServers"') }
+      : {}),
     ...(isRecord(data['sandbox']) && data['sandbox']['enabled'] === true ? { sandbox: at('"sandbox"') } : {}),
     autoAllowSandboxedBash: !(isRecord(data['sandbox']) && data['sandbox']['autoAllowBashIfSandboxed'] === false),
     disableAllHooks: data['disableAllHooks'] === true,

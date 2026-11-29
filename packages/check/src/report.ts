@@ -119,6 +119,11 @@ function reviewOf(result: ScanResult, agent: Agent) {
   );
 }
 
+/** `mcp__github__*` grants what `mcp__github` grants (the whole server): shown once, as the shorter form. */
+function sameVia(via: string): string {
+  return /^mcp__.+__\*$/.test(via) ? via.slice(0, -3) : via;
+}
+
 function authorityLines(agent: Agent): string[] {
   const a = authority(agent);
   const lines: string[] = [];
@@ -126,13 +131,26 @@ function authorityLines(agent: Agent): string[] {
     const state = a[capability];
     if (state.value === 'no') continue;
     const ordered = [...state.grants].sort((a, b) => (a.approval === b.approval ? 0 : a.approval === 'auto' ? -1 : 1));
-    const via = [...new Set(ordered.map(grant => grant.via))].slice(0, 3).join(', ');
+    const via = [...new Set(ordered.map(grant => sameVia(grant.via)))].slice(0, 3).join(', ');
     lines.push(`${CAPABILITY_LABELS[capability].padEnd(22)} ${describeLevel(state).padEnd(19)} via ${via}`);
   }
   return lines;
 }
 
 /** Plain text for a terminal. */
+/** What an empty scan says: which files it looked for, so "no findings" is not read as "all clear". */
+export const NOTHING_FOUND: readonly string[] = [
+  'No agent configuration found here. Looked for:',
+  '  Claude Code   .claude/settings.json, .claude/settings.local.json, .mcp.json, CLAUDE.md, .claude/agents/, skills',
+  '  Codex         .codex/config.toml, AGENTS.md',
+  '  Gemini CLI    .gemini/settings.json, GEMINI.md',
+  '  Cursor        .cursor/mcp.json, .cursor/cli.json, .cursor/hooks.json, .cursor/rules/, .cursorrules',
+  '  VS Code       .vscode/mcp.json, .vscode/settings.json, .github/agents/, .github/copilot-instructions.md',
+  '  Others        opencode.json, .kiro/, .windsurf/rules/, .aider.conf.yml, .zed/settings.json',
+  '  CI            agents run from .github/workflows/*.yml and gh-aw workflows',
+  'Scan another folder with: agent-guard-check <path>. Add your own settings with --include-user.',
+];
+
 /** A runtime check and the calls it sees: `pre-tool-hook (Bash)`, `agent-guard (server guard)`. */
 function describeMediator(mediator: Mediator): string {
   if (mediator.kind === 'pre-tool-hook') {
@@ -142,6 +160,19 @@ function describeMediator(mediator: Mediator): string {
   return mediator.server === undefined ? mediator.kind : `${mediator.kind} (server ${oneLine(mediator.server)})`;
 }
 
+/** The first lines of a change report: what it added, and whether any capability widened. */
+export function diffHeadline(diff: ScanDiff): string[] {
+  if (!diff.added.length && !diff.widened.length)
+    return ['No agent gained authority in this change, and it adds no findings.'];
+  const added = diff.added.length
+    ? `This change adds ${diff.added.length} finding(s): ${counts(diff.added)}.`
+    : 'This change adds no findings.';
+  return [
+    added,
+    diff.widened.length ? 'Authority widened by this change:' : 'No capability widened; the new findings are below.',
+  ];
+}
+
 export function formatText(result: ScanResult, diff?: ScanDiff): string {
   const out: string[] = [];
   out.push(`${TOOL_NAME} ${TOOL_VERSION}: ${result.agents.length} agent(s), ${counts(result.findings)}`);
@@ -149,7 +180,9 @@ export function formatText(result: ScanResult, diff?: ScanDiff): string {
   for (const note of result.modes.live?.notes ?? []) out.push(`  note: ${note}`);
   if (diff) {
     out.push('');
-    out.push(diff.widened.length ? 'Authority widened by this change:' : 'No agent gained authority in this change.');
+    // The headline is about what the change made worse: new findings count even when no capability
+    // level moved (bypassPermissions added next to an existing Bash(*) widens nothing but is critical).
+    for (const line of diffHeadline(diff)) out.push(line);
     for (const change of diff.widened)
       out.push(
         `  ${change.agent.name}: ${CAPABILITY_LABELS[change.capability]} ${change.before ? describeLevel(change.before) : 'no'} -> ${describeLevel(change.after)}`,
@@ -188,6 +221,8 @@ export function formatText(result: ScanResult, diff?: ScanDiff): string {
       if (finding.fix) out.push(`           Fix: ${finding.fix}`);
     }
   }
+  if (!diff && !result.agents.length && !result.findings.length && !result.suppressed.length && !result.errors.length)
+    out.push('', ...NOTHING_FOUND);
   if (result.suppressed.length)
     out.push('', `Suppressed: ${result.suppressed.length} (see --format json for reasons).`);
   for (const error of result.errors) out.push(`Could not read ${error.file}: ${error.message}`);
@@ -219,7 +254,7 @@ export function formatMarkdown(result: ScanResult, diff?: ScanDiff): string {
   const reviewNote = diff?.reviews.length ? `, ${diff.reviews.length} review record(s) changed` : '';
   const title = diff
     ? diff.widened.length || diff.added.length
-      ? `Agent authority changed: ${diff.widened.length} widened, ${diff.added.length} new finding(s)${reviewNote}`
+      ? `Agent authority changed: ${diff.widened.length} widened, ${diff.added.length} new finding(s)${diff.added.length ? ` (${counts(diff.added)})` : ''}${reviewNote}`
       : `No agent gained authority in this change${reviewNote}`
     : `${result.agents.length} agent(s), ${counts(result.findings)}`;
   out.push(`### Agent Guard Check: ${title}`);
@@ -233,7 +268,7 @@ export function formatMarkdown(result: ScanResult, diff?: ScanDiff): string {
       );
       const seen = new Set<string>();
       const via = relevant
-        .filter(grant => !seen.has(grant.via) && seen.add(grant.via))
+        .filter(grant => !seen.has(sameVia(grant.via)) && seen.add(sameVia(grant.via)))
         .slice(0, 2)
         .map(grant => `${escapeMd(grant.via)} (${escapeMd(grant.location.file)}:${grant.location.line})`)
         .join(', ');
