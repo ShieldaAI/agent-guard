@@ -1,0 +1,53 @@
+name: Python client
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: python-client-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    name: python client (${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported Python runs without the framework helpers' dependencies.
+        include:
+          - python: '3.10'
+            groups: --group dev
+          - python: '3.13'
+            groups: --group dev --group frameworks
+    defaults:
+      run:
+        working-directory: clients/python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The tests run against the real decision server built from this repository.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+        working-directory: .
+      - run: npm run build
+        working-directory: .
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install uv==0.13.6
+      - run: uv sync --locked --python ${{ matrix.python }} ${{ matrix.groups }}
+      - run: uv run --no-sync pytest -q
+      - name: Build and import the wheel in a clean environment
+        if: matrix.python == '3.13'
+        run: |
+          uv build
+          uv run --isolated --no-project --with ./dist/shieldaai_agent_guard-0.1.0-py3-none-any.whl \
+            python -c "import shieldaai.agent_guard as m; assert m.__version__ == '0.1.0'; import shieldaai.agent_guard.langchain, shieldaai.agent_guard.crewai"
