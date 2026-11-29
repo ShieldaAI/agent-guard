@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.8.0 — 2026-11-29
+
+### Agent Guard Check
+
+- New AGC-PERM-007 (medium): `enableAllProjectMcpServers: true` in Claude Code settings approves
+  every server in the project `.mcp.json` without a prompt. Committed to project settings it
+  applies once a developer trusts the folder, so a server that a later change adds to `.mcp.json`
+  starts on their machine without asking. `--fix` replaces it with `enabledMcpjsonServers` listing
+  the servers `.mcp.json` holds today.
+- `--base`: the headline counts new findings. A change that adds `defaultMode: bypassPermissions`
+  next to an existing `Bash(*)` widens no capability level, but it adds a critical finding; the
+  report used to open with "No agent gained authority in this change" above it. It now opens with
+  "This change adds 1 finding(s): 1 critical." The MCP tool `check_agent_config_change` and the
+  Markdown title say the same.
+- Fix: AGC-TRI-001, AGC-TRI-002 and AGC-COV-001 are about an agent as a whole, but their
+  fingerprint included the file of the grant they quote. A change that only made a different grant
+  the quoted one (a `Bash(*)` rule in settings instead of an MCP server in `.mcp.json`) showed the
+  same finding as resolved and new. They now fingerprint on the agent. A baseline that lists one
+  of these three rules needs `--write-baseline` once.
+- `--base` with a ref that does not exist stops with `"main" is not a branch, tag or commit in
+  this repository. Branches here: …` and a hint to fetch the base in CI, instead of git's
+  `ls-tree` error. Outside a git repository it says so.
+- A scan that finds no agent configuration lists the files it looked for.
+- `--fix` finds the allow entry a finding points at even when the settings file is written on
+  one line (it used to fix nothing there), and moves the grant behind AGC-COV-001 to `ask`. Every
+  finding it does not fix gets a `needs you:` line saying why (pinning needs a version you
+  reviewed, a code owner needs a name, and so on), and `--fix-dry-run` no longer answers "No safe
+  fixes to apply" without a reason.
+- The capability table shows `mcp__github` and `mcp__github__*` once: both grant the whole server.
+- `--help` lists the common options (23 lines); `--help-all` lists every option.
+
+### Documentation
+
+- The root README leads with Agent Guard Check: one command, the Action in three lines, real
+  output. The executor, Agent Map and Agent Ops are labelled labs, and the stability table became
+  a maturity table that says, beside each API promise, that no package has known production users
+  yet.
+- `packages/check/README.md` (92 KB), `packages/agent-map/README.md` and
+  `packages/executor/README.md` (46 KB each) are cut to 5–11 KB; the detail moved unchanged into
+  each package's `docs/` folder.
+- New [docs/comparison.md](docs/comparison.md): Agent Guard Check beside Snyk Agent Scan,
+  AgentShield and MCP gateways, from each project's own documentation.
+
+### Repository
+
+- CI: the constrained-observer and Cartography-pilot timing gates no longer run nightly. Shared
+  runners passed and failed them on identical code (8 of 10 nightly runs in November failed);
+  they run on demand. A Dependabot update of Cartography failed because `check-installed.py`
+  hard-coded the version; it now reads the pin from `pyproject.toml`. Dependabot groups the
+  CodeQL action steps and skips `@types/node` majors while `engines.node` is 22.
+- Dependencies: dependency-review-action 5.0.1, CodeQL action 4.39.5, prettier 3.10.1, axe-core
+  4.14.1, neo4j-driver 6.3.2, openid-client 6.9.1, jose 6.2.18; Cartography 0.145.0, PyYAML 6.0.4,
+  ruff 0.17.6 in the collector.
+
 ## 1.7.0 — 2026-11-24
 
 ### Agent Guard Check

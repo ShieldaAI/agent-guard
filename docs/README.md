@@ -8,7 +8,7 @@ example. The [glossary](glossary.md) defines the terms.
 | Page | What it is for |
 | --- | --- |
 | [Agent Guard Check](../packages/check/README.md) | Scan agent configuration; report what a pull request widened. |
-| [How it compares](comparison.md) | Snyk agent-scan, AgentShield and MCP gateways, side by side. |
+| [How it compares](comparison.md) | Snyk Agent Scan, AgentShield and MCP gateways, side by side. |
 | [Rules](../packages/check/docs/rules.md) | Every rule with examples. |
 
 ## Use it
@@ -45,7 +45,7 @@ example. The [glossary](glossary.md) defines the terms.
 | [Error codes](errors.md) | Every code, whether a retry is safe, the usual cause. |
 | [Scenarios](scenarios.md) | The thirteen hostile and ordinary test cases. |
 | [Inventory formats](agent-cartography-contract.md) | Host manifest and snapshot fields. |
-| [Release notes](releases/1.7.0.md) and [changelog](../CHANGELOG.md) | What changed. |
+| [Release notes](releases/1.8.0.md) and [changelog](../CHANGELOG.md) | What changed. |
 
 ## Evaluate a deployment
 

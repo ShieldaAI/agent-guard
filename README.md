@@ -1,6 +1,6 @@
 # Shielda Agent Guard
 
-Two tools for limiting what AI agents can do, open source under Apache-2.0 (version 1.7.0):
+Two tools for limiting what AI agents can do, open source under Apache-2.0 (version 1.8.0):
 
 - **[Agent Guard Check](#agent-guard-check)** reads the agent configuration in a repository
   (Claude Code, Codex, Gemini CLI, Copilot, Cursor, MCP servers, agent workflows) and shows what
@@ -14,7 +14,7 @@ Two tools for limiting what AI agents can do, open source under Apache-2.0 (vers
 ## Agent Guard Check
 
 ```sh
-npx @shieldaai/agent-guard-check@1.7.0
+npx @shieldaai/agent-guard-check@1.8.0
 ```
 
 Or on every pull request:
@@ -46,7 +46,7 @@ It reads files only and never runs repository code. Output as text, Markdown, SA
 scanning) or JSON; `--fix-dry-run` proposes edits that only remove authority. It is also a
 pre-commit hook, an MCP server and a plugin for Claude Code and Codex. The
 [Check README](packages/check/README.md) has the details, and
-[how it compares](docs/comparison.md) sets it beside Snyk agent-scan, AgentShield and MCP gateways.
+[how it compares](docs/comparison.md) sets it beside Snyk Agent Scan, AgentShield and MCP gateways.
 
 ## The guard library
 
@@ -387,8 +387,8 @@ the model says. An `approverId` records who approved; signing that person in is 
 | [Threat model](docs/threat-model.md) | Who is trusted and what is assumed hostile |
 | [API contract](docs/api-contract.md) and [error codes](docs/errors.md) | Exact signatures, rules and codes |
 | [Scenarios](docs/scenarios.md) | The thirteen hostile and ordinary test cases |
-| [How Agent Guard Check compares](docs/comparison.md) | Snyk agent-scan, AgentShield, MCP gateways |
-| [Changelog](CHANGELOG.md) and [release notes](docs/releases/1.7.0.md) | What changed |
+| [How Agent Guard Check compares](docs/comparison.md) | Snyk Agent Scan, AgentShield, MCP gateways |
+| [Changelog](CHANGELOG.md) and [release notes](docs/releases/1.8.0.md) | What changed |
 
 ## Maturity
 
