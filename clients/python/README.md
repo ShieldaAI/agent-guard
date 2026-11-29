@@ -6,9 +6,9 @@
 
 Python client for the Agent Guard decision server. Before each tool call, your agent asks the
 server whether the call may run. On yes, it runs the tool itself with the arguments the server
-checked, then reports the outcome. The server applies every Agent Guard check: grants per task,
-tenant, allowed recipients, sensitive and untrusted data, approvals by a person, call and cost
-budgets, and your policies.
+checked, then reports the outcome. The server applies Agent Guard's checks: grants per task and
+resource, allowed recipients, sensitive and untrusted data, secrets in external calls, approvals
+by a person, call and cost budgets, and your policies.
 
 No runtime dependencies. Python 3.10 or later. Helpers for LangChain, LangGraph and CrewAI.
 
@@ -72,6 +72,7 @@ task = admin.create_task(
     tenant_id=user.tenant_id,
     grants=[Grant("ticket_read", ["ticket:42"]), Grant("ticket_close", ["ticket:42"])],
     max_calls=20,
+    max_concurrent=4,              # LangGraph runs one message's tool calls in parallel
     ttl_seconds=600,
 )
 
@@ -84,10 +85,23 @@ def ticket_read(id: str) -> dict:
 
 `ticket_read(id="42")` asks the server, runs the function and reports the outcome.
 `ticket_read(id="7")` raises `ToolDenied`, because the task was granted ticket 42 only;
-`str(error)` is a message written for the model. A tool that needs approval raises
-`ApprovalPending` until a person approves it. Pass `wait_for_approval=120` to wait for that
-instead. If the function raises, the failure is reported and the exception propagates. The
-decorator works on `async def` functions too.
+`str(error)` is a message written for the model. If the function raises, the failure is
+reported and the exception propagates.
+
+A tool that needs approval raises `ApprovalPending` (with `action_id`). Calling it again with
+the same arguments does not queue a second request: it raises `ApprovalPending` for the same
+action until a person approves it, and then runs it. Pass `wait_for_approval=120` to wait in the
+call instead.
+
+- `max_concurrent` (default 1) is how many calls may run at once. Set it to at least the number
+  of tool calls a model may make in one turn, or the extra ones are denied with
+  `CONCURRENCY_EXCEEDED`.
+- The guard sees every argument by name, defaults included, and the function runs with the
+  values it checked after a JSON round trip: a tuple arrives as a list, a date as a string.
+- `@guard.tool` and `@guard.tool("name")` both work, on `def` and `async def`. For a method, call
+  `guard.run("name", args, call)` inside it.
+- `cost=lambda result: ...` reports what the call cost. A cost that fails or is out of range is
+  logged and the call is charged its maximum.
 
 ## LangChain and LangGraph
 
@@ -111,18 +125,28 @@ from shieldaai.agent_guard.crewai import guard_tools
 agent = Agent(role="Support", goal="...", backstory="...", tools=guard_tools(guard, [ReadTicket()]))
 ```
 
-The guarded copies turn CrewAI's result cache off. A cached answer would skip the check and
-the budget.
+The guarded copies never write to CrewAI's result cache: a cached answer would skip the check
+and the budget. CrewAI also reads that cache by tool name for the whole crew, so create the crew
+with `cache=False`.
 
 ## Approvals
 
 ```python
-for item in admin.pending():            # show item.tool, item.args and item.resource_id to a person
-    admin.approve(item.action_id, approver_id=reviewer.id)   # or admin.reject(item.action_id)
+for item in admin.pending(tenant_id=reviewer.tenant_id):
+    if item.state == "pending":          # "approved" ones wait for the agent to collect them
+        # Show item.tool, item.args and item.resource_id to the reviewer, then:
+        admin.approve(item.action_id, approver_id=reviewer.id)   # or admin.reject(item.action_id)
 ```
 
-The agent collects the approval with `guard.wait(action_id, timeout=...)`, or the decorator does
-that for you when it was given `wait_for_approval`.
+The agent collects the approval by calling the tool again, with `guard.wait(action_id,
+timeout=...)`, or in the call itself when the decorator was given `wait_for_approval`.
+
+## Connections
+
+The client never follows a redirect and ignores proxy settings such as `HTTP_PROXY`, so the
+token goes only to the URL you gave. Plain `http://` is accepted for this machine
+(`localhost`, `127.0.0.1`); for any other host use `https://`, or pass
+`allow_insecure_http=True` on a network you trust.
 
 ## What it does not do
 
@@ -140,8 +164,8 @@ that for you when it was given `wait_for_approval`.
 
 | | |
 | --- | --- |
-| `TaskClient(url, token)` | `decide(tool, args)` returns `Allow`, `Deny` or `NeedsApproval`. Also `wait(action_id, timeout)`, `report(action_id, "succeeded" \| "failed", actual_cost)`, `status()`, `run(tool, args, call)`, `arun(...)` and the `tool()` decorator |
-| `AdminClient(url, admin_token)` | `create_task(...)`, `revoke_task(task_id)`, `task_status(task_id)`, `pending()`, `approve(action_id, approver_id=...)`, `reject(action_id)` |
+| `TaskClient(url, token)` | `decide(tool, args)` returns `Allow`, `Deny` or `NeedsApproval` (the HTTP API's `allow`, `deny` and `require_approval`). Also `wait(action_id, timeout)`, `report(action_id, "succeeded" \| "failed", actual_cost)`, `status()`, `run(tool, args, call)`, `arun(...)` and the `tool()` decorator |
+| `AdminClient(url, admin_token)` | `create_task(...)`, `revoke_task(task_id)`, `task_status(task_id)`, `pending(task_id=..., tenant_id=...)`, `approve(action_id, approver_id=...)` (returns when the approval expires, in clock milliseconds), `reject(action_id)` |
 | Exceptions | `ToolDenied` (nothing ran), `ApprovalPending` (nothing ran yet), `ServiceError` (the server refused the request or could not be reached), all subclasses of `GuardError` |
 
 Licensed under Apache-2.0.

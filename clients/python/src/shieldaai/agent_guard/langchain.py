@@ -8,7 +8,7 @@ package does not install.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set
 
 from ._client import TaskClient
 from ._errors import GuardError
@@ -18,7 +18,7 @@ __all__ = ["guard_tools", "guard_tool", "config_entry"]
 
 def _imports():  # type: ignore[no-untyped-def]
     try:
-        from langchain_core.tools import BaseTool, StructuredTool, ToolException
+        from langchain_core.tools import BaseTool, StructuredTool, ToolException  # noqa: F401
     except ImportError as error:  # pragma: no cover - exercised only without langchain-core
         raise ImportError("shieldaai.agent_guard.langchain needs langchain-core: pip install langchain-core") from error
     return BaseTool, StructuredTool, ToolException
@@ -35,25 +35,69 @@ def guard_tool(
 
     The copy has the same name, description and argument schema. A denial or a pending
     approval becomes a ``ToolException`` with the guard's model-facing message, and the copy
-    sets ``handle_tool_error=True``, so the model reads why instead of the run stopping.
+    sets ``handle_tool_error=True``, so the model reads why instead of the run stopping. Asking
+    again for a call that waits for approval does not queue it twice; once a person approved
+    it, the next identical call runs it.
+
+    Only the arguments the model sees go to the guard. Injected ones (``InjectedToolArg``,
+    ``InjectedState``, ``InjectedToolCallId``) are added back when the tool runs. Tools with
+    ``response_format="content_and_artifact"`` keep their artifact.
     ``name`` is the tool's name in the server configuration; default ``tool.name``.
     """
     BaseTool, StructuredTool, ToolException = _imports()
     if not isinstance(tool, BaseTool):
         raise TypeError("guard_tool expects a LangChain BaseTool")
     guarded_name = name or tool.name
+    visible = _fields(tool.tool_call_schema)
+    call_id_field = _call_id_field(tool)
+    artifact = getattr(tool, "response_format", "content") == "content_and_artifact"
+    as_tool_call = artifact or call_id_field is not None
+
+    def split(kwargs: Dict[str, Any]):  # type: ignore[no-untyped-def]
+        checked = {key: value for key, value in kwargs.items() if key in visible}
+        injected = {key: value for key, value in kwargs.items() if key not in visible}
+        return checked, injected
+
+    def tool_input(args: Dict[str, Any], injected: Dict[str, Any]) -> Any:
+        merged = {**args, **injected}
+        if not as_tool_call:
+            return merged
+        # A ToolCall, so LangChain fills the call ID in and returns the artifact.
+        call_id = merged.pop(call_id_field, None) if call_id_field else None
+        return {"type": "tool_call", "id": call_id or "agent-guard", "name": tool.name, "args": merged}
+
+    def output(result: Any) -> Any:
+        if not as_tool_call:
+            return result
+        return (result.content, result.artifact) if artifact else result.content
 
     def call(**kwargs: Any) -> Any:
+        checked, injected = split(kwargs)
         try:
-            return guard.run(guarded_name, kwargs, tool.invoke, wait_for_approval=wait_for_approval)
+            return output(
+                guard.run(
+                    guarded_name,
+                    checked,
+                    lambda args: tool.invoke(tool_input(args, injected)),
+                    wait_for_approval=wait_for_approval,
+                )
+            )
         except GuardError as error:
             # Denials and pending approvals go to the model; transport problems are raised too,
             # as a ToolException without detail, so the agent does not retry them blindly.
             raise ToolException(_model_text(error)) from error
 
     async def acall(**kwargs: Any) -> Any:
+        checked, injected = split(kwargs)
         try:
-            return await guard.arun(guarded_name, kwargs, tool.ainvoke, wait_for_approval=wait_for_approval)
+            return output(
+                await guard.arun(
+                    guarded_name,
+                    checked,
+                    lambda args: tool.ainvoke(tool_input(args, injected)),
+                    wait_for_approval=wait_for_approval,
+                )
+            )
         except GuardError as error:
             raise ToolException(_model_text(error)) from error
 
@@ -104,6 +148,28 @@ def config_entry(tool: Any, *, resource: str, **flags: Any) -> Dict[str, Any]:
         "resource": resource,
         **flags,
     }
+
+
+def _fields(schema: Any) -> Set[str]:
+    """Field names of a pydantic model or a JSON Schema dict."""
+    fields = getattr(schema, "model_fields", None)
+    if isinstance(fields, dict):
+        return set(fields)
+    if isinstance(schema, dict):
+        return set(schema.get("properties", {}))
+    return set()
+
+
+def _call_id_field(tool: Any) -> Optional[str]:
+    """The argument annotated ``InjectedToolCallId``, if the tool has one."""
+    try:
+        from langchain_core.tools import InjectedToolCallId
+    except ImportError:  # pragma: no cover - older langchain-core
+        return None
+    for field, info in getattr(tool.args_schema, "model_fields", {}).items():
+        if any(item is InjectedToolCallId or isinstance(item, InjectedToolCallId) for item in info.metadata):
+            return field
+    return None
 
 
 def _model_text(error: GuardError) -> str:

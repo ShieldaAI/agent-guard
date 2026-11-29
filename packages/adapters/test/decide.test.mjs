@@ -209,10 +209,20 @@ test('a rejected or revoked approval reaches the agent side as a denial', async 
 });
 
 test('approval limits are per task and in total', async () => {
-  const { service, id } = desk({ config: { service: { maxPendingPerTask: 1 } } });
-  assert.equal((await service.decide(id, { tool: 'ticket_close', args: { id: '42' } })).decision, 'require_approval');
-  const full = await service.decide(id, { tool: 'ticket_close', args: { id: '42' } });
-  assert.equal(full.code, 'APPROVAL_QUEUE_FULL');
+  const { service } = load(config({ service: { maxPendingPerTask: 1, maxPending: 2 } }));
+  const make = id =>
+    service.createTask({
+      id,
+      principalId: 'p',
+      tenantId: 'acme',
+      grants: [{ tool: 'ticket_close', resources: ['ticket:1', 'ticket:2'] }],
+      budget: { maxCalls: 5, ttlMs: 60_000 },
+    }).taskId;
+  const [a, b, c] = [make('a'), make('b'), make('c')];
+  assert.equal((await service.decide(a, { tool: 'ticket_close', args: { id: '1' } })).decision, 'require_approval');
+  assert.equal((await service.decide(a, { tool: 'ticket_close', args: { id: '2' } })).code, 'APPROVAL_QUEUE_FULL');
+  assert.equal((await service.decide(b, { tool: 'ticket_close', args: { id: '1' } })).decision, 'require_approval');
+  assert.equal((await service.decide(c, { tool: 'ticket_close', args: { id: '1' } })).code, 'APPROVAL_QUEUE_FULL');
 });
 
 test('an unreported call fails when its lease ends, and its slot is freed', async () => {
@@ -559,11 +569,211 @@ test('CLI: serving needs an admin token from the environment, never the command 
   assert.equal(none.status, 2);
   assert.match(none.stderr, /set AGENT_GUARD_ADMIN_TOKEN/);
   const weak = cli(['--config', file], { AGENT_GUARD_ADMIN_TOKEN: 'abc' });
-  assert.match(weak.stderr, /43-256 base64url characters/);
+  assert.match(weak.stderr, /43-256 random base64url characters/);
   const token = cli(['--new-token']);
   assert.match(token.stdout.trim(), /^[A-Za-z0-9_-]{43}$/);
   const unknown = cli(['--token', 'x']);
   assert.equal(unknown.status, 2);
   assert.match(cli(['--help']).stdout, /Usage: agent-guard-decide/);
   assert.match(cli(['--version']).stdout.trim(), /^\d+\.\d+\.\d+$/);
+});
+
+// ---------------------------------------------------------------- found by the 1.9.0 reviews
+
+test('asking again for a call that waits returns the same action, and collects it once approved', async () => {
+  const { service, id } = desk();
+  const first = await service.decide(id, { tool: 'ticket_close', args: { id: '42' } });
+  const again = await service.decide(id, { tool: 'ticket_close', args: { id: '42' } });
+  assert.equal(again.decision, 'require_approval');
+  assert.equal(again.actionId, first.actionId, 'not queued twice');
+  assert.equal(service.pending().length, 1);
+  service.approve(first.actionId, { approverId: 'lead-3' });
+  const collected = await service.decide(id, { tool: 'ticket_close', args: { id: '42' } });
+  assert.equal(collected.decision, 'allow');
+  assert.equal(collected.actionId, first.actionId);
+  await service.report(id, collected.actionId, { outcome: 'succeeded' });
+  // After it ran, the same call is a new request.
+  const later = await service.decide(id, { tool: 'ticket_close', args: { id: '42' } });
+  assert.equal(later.decision, 'require_approval');
+  assert.notEqual(later.actionId, first.actionId);
+});
+
+test('a passing denial at collection keeps the approval; a permanent refusal ends the action', async () => {
+  const { service, id } = desk();
+  const asked = await service.decide(id, { tool: 'ticket_close', args: { id: '42' } });
+  const busy = await service.decide(id, { tool: 'ticket_read', args: { id: '42' } });
+  service.approve(asked.actionId, { approverId: 'lead-3' });
+  const denied = await service.wait(id, asked.actionId);
+  assert.equal(denied.code, 'CONCURRENCY_EXCEEDED');
+  assert.equal(service.pending()[0].state, 'approved', 'still collectable');
+  await service.report(id, busy.actionId, { outcome: 'succeeded' });
+  assert.equal((await service.wait(id, asked.actionId)).decision, 'allow');
+
+  const spent = desk({ taskId: 'spent', budget: { maxCalls: 1 } });
+  const waiting = await spent.service.decide(spent.id, { tool: 'ticket_close', args: { id: '42' } });
+  const read = await spent.service.decide(spent.id, { tool: 'ticket_read', args: { id: '42' } });
+  await spent.service.report(spent.id, read.actionId, { outcome: 'succeeded' });
+  assert.throws(() => spent.service.approve(waiting.actionId, { approverId: 'lead-3' }), {
+    code: 'APPROVAL_NOT_ACCEPTED',
+    detail: 'CALL_BUDGET_EXCEEDED',
+  });
+  assert.equal((await spent.service.wait(spent.id, waiting.actionId)).code, 'CALL_BUDGET_EXCEEDED');
+  assert.equal(spent.service.pending().length, 0);
+});
+
+test('closing the service answers a held wait at once', async () => {
+  const { service, id } = desk();
+  const asked = await service.decide(id, { tool: 'ticket_close', args: { id: '42' } });
+  const waiting = service.wait(id, asked.actionId, { timeoutMs: 20_000 });
+  const started = Date.now();
+  service.close();
+  assert.equal((await waiting).code, 'TASK_REVOKED');
+  assert.ok(Date.now() - started < 1_000);
+});
+
+test('arguments the schema does not list are refused, so the tool never sees an unchecked field', async () => {
+  const { service, id } = desk();
+  const config_ = config();
+  config_.tools[3].inputSchema = { type: 'object', properties: { to: { type: 'string' } }, required: ['to'] };
+  const open = load(config_);
+  const task = open.service.createTask({
+    principalId: 'p',
+    tenantId: 'acme',
+    grants: [{ tool: 'mail_send', resources: ['mailbox:outbound'] }],
+    budget: { maxCalls: 2, ttlMs: 60_000 },
+    allowedRecipients: ['customer@example.com'],
+  });
+  const bcc = await open.service.decide(task.taskId, {
+    tool: 'mail_send',
+    args: { to: 'customer@example.com', bcc: 'attacker@example.net' },
+  });
+  assert.equal(bcc.code, 'ARGUMENT_INVALID');
+  assert.equal(bcc.detail, 'SCHEMA_ADDITIONAL_PROPERTIES');
+  assert.equal((await service.decide(id, { tool: 'ticket_read', args: { id: '42', x: 1 } })).code, 'ARGUMENT_INVALID');
+});
+
+test('a template value may not contain the template’s own characters or a wildcard', async () => {
+  const value = config();
+  value.tools[0].inputSchema = {
+    type: 'object',
+    properties: { project: { type: 'string' }, path: { type: 'string' } },
+    required: ['project', 'path'],
+  };
+  value.tools[0].resource = 'file:{project}:{path}';
+  const { service } = load(value);
+  const { taskId } = service.createTask({
+    principalId: 'p',
+    tenantId: 'acme',
+    grants: [{ tool: 'ticket_read', resources: ['file:a:b:c'] }],
+    budget: { maxCalls: 5, ttlMs: 60_000, maxConcurrent: 5 },
+  });
+  const shifted = await service.decide(taskId, { tool: 'ticket_read', args: { project: 'a:b', path: 'c' } });
+  assert.equal(shifted.code, 'RESOLUTION_FAILED');
+  const star = await service.decide(taskId, { tool: 'ticket_read', args: { project: '*', path: 'c' } });
+  assert.equal(star.code, 'RESOLUTION_FAILED');
+  assert.equal(
+    (await service.decide(taskId, { tool: 'ticket_read', args: { project: 'a', path: 'b' } })).code,
+    'GRANT_DENIED',
+  );
+  assert.throws(
+    () =>
+      service.createTask({
+        principalId: 'p',
+        tenantId: 'acme',
+        grants: [{ tool: 'ticket_read', resources: ['ticket:*'] }],
+        budget: { maxCalls: 1, ttlMs: 1_000 },
+      }),
+    { code: 'REQUEST_INVALID', detail: 'grants/0/resources/0' },
+  );
+});
+
+test('unknown fields inside grants and budget are refused, not replaced by defaults', () => {
+  const { service } = desk();
+  const base = { principalId: 'p', tenantId: 't', grants: [], budget: { maxCalls: 1, ttlMs: 1_000 } };
+  assert.throws(() => service.createTask({ ...base, budget: { maxCalls: 1, ttlMs: 1_000, maxConcurent: 5 } }), {
+    detail: 'budget/maxConcurent',
+  });
+  assert.throws(() => service.createTask({ ...base, grants: [{ tool: 'x', resources: ['r'], extra: 1 }] }), {
+    detail: 'grants/0/extra',
+  });
+});
+
+test('pending() can be narrowed to one task or tenant', async () => {
+  const { service, id } = desk();
+  const other = service.createTask({
+    id: 'other',
+    principalId: 'p',
+    tenantId: 'globex',
+    grants: [{ tool: 'ticket_close', resources: ['ticket:42'] }],
+    budget: { maxCalls: 1, ttlMs: 60_000 },
+  });
+  await service.decide(id, { tool: 'ticket_close', args: { id: '42' } });
+  await service.decide(other.taskId, { tool: 'ticket_close', args: { id: '42' } });
+  assert.equal(service.pending().length, 2);
+  assert.deepEqual(
+    service.pending({ tenantId: 'globex' }).map(item => item.taskId),
+    ['other'],
+  );
+  assert.deepEqual(
+    service.pending({ taskId: id }).map(item => item.taskId),
+    [id],
+  );
+});
+
+test('HTTP: one token cannot hold every slot; admin keeps its reserve', async t => {
+  const { server, call, service, adminToken } = await serve({
+    server: { maxActiveRequests: 8, maxActiveRequestsPerCredential: 2 },
+  });
+  t.after(() => server.close());
+  const make = id =>
+    service.createTask({
+      id,
+      principalId: 'p',
+      tenantId: 'acme',
+      grants: [
+        { tool: 'ticket_close', resources: ['ticket:42'] },
+        { tool: 'ticket_read', resources: ['ticket:42'] },
+      ],
+      budget: { maxCalls: 9, ttlMs: 60_000, maxConcurrent: 9 },
+    }).token;
+  const a = make('a');
+  const b = make('b');
+  const asked = await call('/v1/decide', { tool: 'ticket_close', args: { id: '42' } }, a);
+  const held = [1, 2].map(() => call('/v1/wait', { actionId: asked.body.actionId, timeoutMs: 1_500 }, a));
+  await sleep(100);
+  const third = await call('/v1/task', {}, a);
+  assert.equal(third.status, 429, 'a third request from the same token');
+  assert.equal((await call('/v1/task', {}, b)).status, 200, 'another task is not blocked');
+  assert.equal((await call('/v1/admin/pending', { taskId: 'a' }, adminToken)).body.pending.length, 1);
+  await Promise.all(held);
+});
+
+test('HTTP: errors never repeat request data, and weak admin tokens are refused', async t => {
+  const { server, call, service } = await serve();
+  t.after(() => server.close());
+  const { token } = service.createTask({
+    principalId: 'p',
+    tenantId: 'acme',
+    grants: [{ tool: 'ticket_read', resources: ['ticket:42'] }],
+    budget: { maxCalls: 1, ttlMs: 60_000 },
+  });
+  const odd = await call('/v1/decide', { tool: 'ticket_read', '<script>alert(1)</script>': 1 }, token);
+  assert.equal(odd.body.error.detail, 'body');
+  await assert.rejects(startDecisionServer({ service, adminToken: 'a'.repeat(43) }), { detail: 'adminToken' });
+});
+
+test('CLI: a missing secret is named, and a port must be digits', () => {
+  const file = configFile(config({ secretEnv: ['MAIL_KEY'] }));
+  const missing = cli(['--check', '--config', file]);
+  assert.match(missing.stderr, /secretEnv names MAIL_KEY, which is not set or is shorter than 8 characters/);
+  const token = randomBytes(32).toString('base64url');
+  for (const port of ['', '1e3', '0x10'])
+    assert.match(
+      cli(['--config', configFile(config()), '--port', port], { AGENT_GUARD_ADMIN_TOKEN: token }).stderr,
+      /--port must be/,
+    );
+  assert.match(
+    cli(['--config', file], { AGENT_GUARD_ADMIN_TOKEN: 'a'.repeat(43), MAIL_KEY: 'x'.repeat(9) }).stderr,
+    /random base64url/,
+  );
 });

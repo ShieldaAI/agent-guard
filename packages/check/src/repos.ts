@@ -18,6 +18,8 @@ export interface RepoResult {
   readonly result: ScanResult;
   /** The repository's own settings (`.agc.yaml`), or the defaults when it has none or it is invalid. */
   readonly config: CheckConfig;
+  /** The repository has a `.agc.yaml` that could not be parsed (a scan of it alone exits 2). */
+  readonly configInvalid: boolean;
 }
 
 /** Most repositories one run reads; past it the run stops with an error instead of a partial answer. */
@@ -54,7 +56,7 @@ export function scanRepos(dir: string, onEach?: (name: string, index: number, to
       config = undefined;
     }
     const result = scan({ root: path, ...(config ? { config } : {}) });
-    return { name, result, config: config ?? DEFAULT_CONFIG };
+    return { name, result, config: config ?? DEFAULT_CONFIG, configInvalid: config === undefined };
   });
 }
 
@@ -177,7 +179,7 @@ export function formatReposMarkdown(repos: readonly RepoResult[], escape: (text:
   const out = [
     `## Agent permissions across ${repos.length} repositories`,
     '',
-    `${withAgents.length} have agent configuration, with ${withAgents.reduce((s, r) => s + r.result.agents.length, 0)} agent(s).`,
+    `Repositories with agent configuration: ${withAgents.length}. Agents: ${withAgents.reduce((s, r) => s + r.result.agents.length, 0)}.`,
   ];
   if (withAgents.length) {
     out.push(

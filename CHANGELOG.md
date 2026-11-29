@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.9.0 — 2026-11-29
+## 1.9.0 — 2026-11-30
 
 ### Decision API (preview)
 
@@ -11,13 +11,17 @@
   arguments and reports with `/v1/report`. Every check is the guard's own. An allowed call holds a
   concurrency slot and its maximum cost until it is reported, and a call never reported is
   recorded as failed (effect unknown) when its lease ends. Approvals are collected with
-  `/v1/wait`. Tools are declared in JSON, with resource templates such as `ticket:{id}`; the
-  built-in policies and rate limits are available. Admin and task routes take separate bearer
-  tokens, and browsers are refused. See [docs/decide-api.md](docs/decide-api.md).
+  `/v1/wait`, or by asking `decide` again for the same call, which never queues it twice. Tools
+  are declared in JSON, with resource templates such as `ticket:{id}`; arguments their schema
+  does not list are refused, and a template value may not contain the template's own characters,
+  so two argument sets never name the same resource. The built-in policies and rate limits are
+  available. Admin and task routes take separate bearer
+  tokens, each task token may have 8 requests in progress, and browsers are refused. See [docs/decide-api.md](docs/decide-api.md).
 - New Python client `shieldaai-agent-guard` 0.1.0 (PyPI, `clients/python`): a `@guard.tool()`
   decorator for plain and async functions, an admin client for tasks and approvals, and helpers
-  for LangChain, LangGraph and CrewAI. No runtime dependencies. The CrewAI helper turns result
-  caching off, since a cached answer would skip the check and the budget.
+  for LangChain, LangGraph and CrewAI. No runtime dependencies. It ignores proxy settings and
+  refuses plain HTTP to other hosts unless told otherwise. The CrewAI helper never writes to
+  CrewAI's result cache, since a cached answer would skip the check and the budget.
 
 ### Agent Guard Check
 

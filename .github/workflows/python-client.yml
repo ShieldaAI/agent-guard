@@ -11,18 +11,28 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    name: python client (${{ matrix.python }})
-    runs-on: ubuntu-latest
+    name: python client (${{ matrix.os }}, ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        # The oldest supported Python runs without the framework helpers' dependencies.
+        # The oldest supported Python, and macOS and Windows, run without the framework helpers'
+        # dependencies. The lock is test-only (the client has no runtime dependencies), so it is
+        # not in the runtime dependency audit.
         include:
-          - python: '3.10'
+          - os: ubuntu-latest
+            python: '3.10'
             groups: --group dev
-          - python: '3.13'
+          - os: ubuntu-latest
+            python: '3.13'
             groups: --group dev --group frameworks
+          - os: macos-latest
+            python: '3.13'
+            groups: --group dev
+          - os: windows-latest
+            python: '3.13'
+            groups: --group dev
     defaults:
       run:
         working-directory: clients/python
@@ -46,7 +56,8 @@ jobs:
       - run: uv sync --locked --python ${{ matrix.python }} ${{ matrix.groups }}
       - run: uv run --no-sync pytest -q
       - name: Build and import the wheel in a clean environment
-        if: matrix.python == '3.13'
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        shell: bash
         run: |
           uv build
           uv run --isolated --no-project --with ./dist/shieldaai_agent_guard-0.1.0-py3-none-any.whl \

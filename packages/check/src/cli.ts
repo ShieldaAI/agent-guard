@@ -47,7 +47,7 @@ import { formatDiff, planFixes } from './fix.js';
 import { RULES } from './rules/index.js';
 import type { TextFile } from './model.js';
 import { oneLine } from './text.js';
-import { formatBackstage, formatGitlabCodeQuality, formatGitlabSast, isEntityRef } from './integrations.js';
+import { formatBackstage, formatGitlabCodeQuality, formatGitlabSast, isEntityRef, ownerRef } from './integrations.js';
 import { formatReposInventory, formatReposJson, formatReposMarkdown, formatReposText, scanRepos } from './repos.js';
 
 const FORMATS = ['text', 'json', 'sarif', 'markdown', 'inventory', 'gitlab', 'gitlab-sast', 'backstage'];
@@ -341,8 +341,10 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     const value = values[option];
     if (value === undefined) continue;
     if (format !== 'backstage') return usage(`--${option} goes with --format backstage.`);
-    if (!isEntityRef(value))
-      return usage(`--${option} must be a Backstage entity reference, such as group:default/platform.`);
+    if (option === 'catalog-owner' ? ownerRef(value) === undefined : !isEntityRef(value))
+      return usage(
+        `--${option} must be a Backstage entity reference, such as group:default/platform${option === 'catalog-owner' ? ', or a GitHub @org/team or @user' : ''}.`,
+      );
   }
   const failOnFlag = values['fail-on'];
   if (failOnFlag !== undefined && failOnFlag !== 'none' && !SEVERITY_ORDER.includes(failOnFlag as never))
@@ -552,7 +554,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     if (baseSource) diff = diffScans(scan({ root, ...options, source: baseSource }), head);
     const report = render(format, head, diff, {
       ...(values['catalog-component'] ? { component: values['catalog-component'] } : {}),
-      ...(values['catalog-owner'] ? { owner: values['catalog-owner'] } : {}),
+      ...(values['catalog-owner'] ? { owner: ownerRef(values['catalog-owner'])! } : {}),
     });
     if (values.output) writePrivate(resolve(io.cwd, values.output), report);
     else io.stdout(report);
@@ -644,6 +646,12 @@ function repos(
           : formatReposText(results);
   if (values.output) writePrivate(resolve(io.cwd, values.output), report);
   else io.stdout(report);
+  // A repository whose .agc.yaml cannot be read stops a scan of it alone (exit 2); so here.
+  const invalid = results.filter(repo => repo.configInvalid).map(repo => repo.name);
+  if (invalid.length) {
+    io.stderr(oneLine(`${TOOL_NAME}: .agc.yaml could not be read in ${invalid.join(', ')}; see the report.`) + '\n');
+    return 2;
+  }
   // As a scan of each repository alone would: its own fail_on and min_confidence unless the flags say otherwise.
   return results.some(repo =>
     shouldFail(

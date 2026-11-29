@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { stringify } from 'yaml';
 import { authority, describeLevel } from './authority.js';
-import { RULES_URI, TOOL_NAME, TOOL_VERSION } from './report.js';
+import { escapeMd, RULES_URI, TOOL_NAME, TOOL_VERSION } from './report.js';
 import { RULES_BY_ID } from './rules/index.js';
 import {
   CAPABILITIES,
@@ -40,7 +40,10 @@ export function formatGitlabCodeQuality(findings: readonly Finding[]): string {
   const issues = findings.map(finding => ({
     type: 'issue',
     check_name: finding.ruleId,
-    description: `${finding.ruleId} ${title(finding)}: ${finding.message}${finding.fix ? ` Fix: ${finding.fix}` : ''}`,
+    // Messages quote repository files, and GitLab renders Markdown: links and images stay text.
+    description: escapeMd(
+      `${finding.ruleId} ${title(finding)}: ${finding.message}${finding.fix ? ` Fix: ${finding.fix}` : ''}`,
+    ),
     categories: ['Security'],
     severity: CODE_QUALITY_SEVERITY[finding.severity],
     fingerprint: createHash('md5').update(finding.fingerprint).digest('hex'),
@@ -94,10 +97,10 @@ export function formatGitlabSast(
       const rule = RULES_BY_ID[finding.ruleId];
       return {
         id: stableId(finding.fingerprint),
-        name: title(finding).slice(0, 255),
-        description: finding.message,
+        name: escapeMd(title(finding)).slice(0, 255),
+        description: escapeMd(finding.message),
         severity: SAST_SEVERITY[finding.severity],
-        ...(finding.fix ? { solution: finding.fix } : {}),
+        ...(finding.fix ? { solution: escapeMd(finding.fix) } : {}),
         identifiers: [
           {
             type: 'agent_guard_check_rule',
@@ -121,8 +124,9 @@ export interface BackstageOptions {
   owner?: string;
 }
 
-const ENTITY_REF =
-  /^(?:[A-Za-z]+:)?(?:[A-Za-z0-9][A-Za-z0-9._-]{0,61}[A-Za-z0-9]?\/)?[A-Za-z0-9][A-Za-z0-9._-]{0,61}[A-Za-z0-9]?$/;
+// Each part as Backstage requires: 1-63 characters, letters or digits at both ends.
+const ENTITY_PART = '[A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?';
+const ENTITY_REF = new RegExp(`^(?:[A-Za-z]+:)?(?:${ENTITY_PART}\\/)?${ENTITY_PART}$`);
 const ANNOTATION = 'agent-guard.shielda.ai';
 
 /** True when `value` is a Backstage entity reference such as `group:default/platform` or `platform`. */
@@ -188,7 +192,13 @@ export function formatBackstage(result: ScanResult, options: BackstageOptions = 
     const states = authority(agent);
     const reachable = CAPABILITIES.filter(capability => states[capability].value !== 'no');
     const unattended = reachable.filter(capability => states[capability].approval === 'auto');
-    const findings = result.findings.filter(finding => finding.agentId === agent.id);
+    // The agent's own findings, and those in the file that defines it (a wildcard allow in its
+    // settings is about the file, not one agent).
+    const findings = result.findings.filter(
+      finding =>
+        finding.agentId === agent.id ||
+        (finding.agentId === undefined && finding.location.file === agent.location.file),
+    );
     const counts = Object.fromEntries(
       [...SEVERITY_ORDER].reverse().map(severity => [severity, findings.filter(f => f.severity === severity).length]),
     );

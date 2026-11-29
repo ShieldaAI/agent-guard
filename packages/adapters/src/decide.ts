@@ -9,7 +9,7 @@ import type {
   TaskStatus,
   ToolDefinition,
 } from '@shieldaai/agent-guard';
-import { isGuardError } from '@shieldaai/agent-guard';
+import { GuardErrorCatalog, isGuardError } from '@shieldaai/agent-guard';
 import { modelMessage, outcomeFromError, waitingOutcome } from './outcomes.js';
 
 /**
@@ -21,7 +21,6 @@ import { modelMessage, outcomeFromError, waitingOutcome } from './outcomes.js';
  * - TASK_EXISTS: a live task already has this ID.
  * - TASK_LIMIT: the service holds `maxTasks` live tasks; retry once some have ended.
  * - ACTION_NOT_FOUND: the action is unknown to this task, or has already finished.
- * - APPROVAL_LIMIT: too many actions wait for a person (in all, or for this task).
  * - APPROVAL_NOT_ACCEPTED: the guard refused to issue the approval (detail: its code).
  */
 export type DecisionErrorCode =
@@ -31,7 +30,6 @@ export type DecisionErrorCode =
   | 'TASK_EXISTS'
   | 'TASK_LIMIT'
   | 'ACTION_NOT_FOUND'
-  | 'APPROVAL_LIMIT'
   | 'APPROVAL_NOT_ACCEPTED';
 
 /** A refused request to a decision service. `detail` is a field name or an uppercase code, never request data. */
@@ -195,6 +193,8 @@ type PendingEntry = {
   prepared: Parameters<AgentGuard['execute']>[0];
   task: TaskEntry;
   state: 'pending' | 'approved' | 'collected' | 'closed';
+  /** The call itself (tool, normalized arguments, resource, recipient): a repeat of it finds this entry. */
+  key: string;
   approvalId?: string;
   approvalExpiresAt?: number;
   /** Set once the entry can no longer run: the denial the agent side receives. */
@@ -226,7 +226,24 @@ function count(value: unknown, field: string, fallback?: number): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) invalid(field);
   return value;
 }
+/** Refuses fields a request does not define, so a typo is an error rather than a silent default. */
+function only(value: object, allowed: readonly string[], at: string): void {
+  for (const key of Object.keys(value)) if (!allowed.includes(key)) invalid(`${at}/${key}`);
+}
+/** JSON with object keys sorted, so two equal calls give the same text however their keys were ordered. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value !== null && typeof value === 'object')
+    return `{${Object.keys(value)
+      .sort()
+      .map(key => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`)
+      .join(',')}}`;
+  return JSON.stringify(value) ?? 'null';
+}
 const digestOf = (token: string): Buffer => createHash('sha256').update(token).digest();
+function callKey(action: Readonly<Action>): string {
+  return canonical([action.tool, action.args, action.resourceId, action.external === true, action.recipient ?? null]);
+}
 function coded(code: string): Error {
   return Object.assign(new Error(code), { code });
 }
@@ -349,17 +366,22 @@ export class DecisionService {
     if (!Array.isArray(options.grants) || options.grants.length > 1_000) invalid('grants');
     const grants = options.grants.map((grant, index) => {
       if (grant === null || typeof grant !== 'object') invalid(`grants/${index}`);
+      only(grant, ['tool', 'resources'], `grants/${index}`);
       if (!Array.isArray(grant.resources) || grant.resources.length === 0 || grant.resources.length > 10_000)
         invalid(`grants/${index}/resources`);
       return {
         tool: text(grant.tool, `grants/${index}/tool`, 256),
-        resources: (grant.resources as readonly unknown[]).map((resource: unknown, item: number) =>
-          text(resource, `grants/${index}/resources/${item}`, 1024),
-        ),
+        resources: (grant.resources as readonly unknown[]).map((resource: unknown, item: number) => {
+          const value = text(resource, `grants/${index}/resources/${item}`, 1024);
+          // `*` is every resource; `ticket:*` would read as a prefix but match only itself.
+          if (value !== '*' && value.includes('*')) invalid(`grants/${index}/resources/${item}`);
+          return value;
+        }),
       };
     });
     const budget = options.budget;
     if (budget === null || typeof budget !== 'object') invalid('budget');
+    only(budget, ['maxCalls', 'ttlMs', 'maxConcurrent', 'maxCost'], 'budget');
     const maxCalls = count(budget.maxCalls, 'budget/maxCalls');
     const ttlMs = count(budget.ttlMs, 'budget/ttlMs');
     if (ttlMs < 1 || ttlMs > this.#maxTtl) invalid('budget/ttlMs');
@@ -436,8 +458,17 @@ export class DecisionService {
     } catch (error) {
       return denyFromError(error, tool, 'prepare');
     }
-    if (prepared.requiresApproval) return this.#enqueue(task, prepared);
-    return this.#start(task, prepared, undefined);
+    if (!prepared.requiresApproval) return this.#start(task, prepared, undefined);
+    // Asking again for a call that already waits does not queue it twice: the agent gets the
+    // same action back, and once a person approved it, this call collects the approval.
+    this.#prune();
+    const key = callKey(prepared.action);
+    for (const entry of this.#pending.values()) {
+      if (entry.task !== task || entry.key !== key) continue;
+      if (entry.state === 'pending') return this.#approvalDecision(entry);
+      if (entry.state === 'approved') return this.#collect(task, entry);
+    }
+    return this.#enqueue(task, prepared, key);
   }
 
   /**
@@ -474,10 +505,24 @@ export class DecisionService {
       case 'closed':
         return entry.denial!;
       case 'approved':
-        entry.state = 'collected';
-        entry.closedAt = this.#clock();
-        return this.#start(task, entry.prepared, entry.approvalId);
+        return this.#collect(task, entry);
     }
+  }
+
+  /** Hands an approved action out, once, and starts its lease. */
+  async #collect(task: TaskEntry, entry: PendingEntry): Promise<Decision> {
+    // Marked before the await, so two collectors cannot both start it.
+    entry.state = 'collected';
+    entry.closedAt = this.#clock();
+    const decision = await this.#start(task, entry.prepared, entry.approvalId);
+    if (decision.decision !== 'deny') return decision;
+    // The guard spends an approval only when the call starts. A denial that may pass later (too
+    // many calls at once, a busy policy) keeps it for the next try; any other ends the action.
+    if (decision.retryable && entry.state === 'collected') {
+      entry.state = 'approved';
+      delete entry.closedAt;
+    } else if (entry.state === 'collected') this.#close(entry, decision);
+    return decision;
   }
 
   /** Records what happened to an allowed call. A repeated report returns the first result. */
@@ -513,12 +558,17 @@ export class DecisionService {
     }
   }
 
-  /** Actions waiting for a person, oldest first. */
-  pending(): readonly PendingDecision[] {
+  /** Actions waiting for a person, oldest first; `filter` narrows them to one task or tenant. */
+  pending(filter: { taskId?: string; tenantId?: string } = {}): readonly PendingDecision[] {
     this.#prune();
+    if (filter === null || typeof filter !== 'object') invalid('filter');
+    if (filter.taskId !== undefined) text(filter.taskId, 'taskId', 128);
+    if (filter.tenantId !== undefined) text(filter.tenantId, 'tenantId');
     return Object.freeze(
       [...this.#pending.values()]
         .filter(entry => entry.state === 'pending' || entry.state === 'approved')
+        .filter(entry => filter.taskId === undefined || entry.task.id === filter.taskId)
+        .filter(entry => filter.tenantId === undefined || entry.task.tenantId === filter.tenantId)
         .map(entry => Object.freeze({ ...entry.view, state: entry.state as 'pending' | 'approved' })),
     );
   }
@@ -538,8 +588,9 @@ export class DecisionService {
       approvalId = this.#guard.approve(entry.prepared, { approverId, expiresAt });
     } catch (error) {
       if (!isGuardError(error)) throw error;
-      // An approval the task can never use ends the action; anything else leaves it waiting.
-      if (error.code === 'TASK_REVOKED' || error.code === 'TASK_EXPIRED' || error.code === 'INVALID_TASK')
+      // An approval the guard can never issue (the task ended, its budget is spent, the tool
+      // changed) ends the action, and the agent side is told why. A passing problem leaves it waiting.
+      if (error.code !== 'INVALID_INPUT' && GuardErrorCatalog[error.code]?.retryable !== true)
         this.#close(
           entry,
           deny(entry.view.tool, error.code === 'INVALID_TASK' ? 'TASK_REVOKED' : error.code, actionId),
@@ -592,7 +643,12 @@ export class DecisionService {
     this.#tasks.delete(entry.id);
     this.#byToken.delete(entry.tokenHash.toString('hex'));
     for (const pending of [...this.#pending.values()])
-      if (pending.task === entry) this.#pending.delete(pending.view.actionId);
+      if (pending.task === entry) {
+        // Wakes anyone waiting on it before it is forgotten.
+        if (pending.state === 'pending' || pending.state === 'approved')
+          this.#close(pending, deny(pending.view.tool, 'TASK_REVOKED', pending.view.actionId));
+        this.#pending.delete(pending.view.actionId);
+      }
   }
 
   #approvalDecision(entry: PendingEntry): ApprovalDecision {
@@ -605,7 +661,7 @@ export class DecisionService {
     });
   }
 
-  #enqueue(task: TaskEntry, prepared: Parameters<AgentGuard['execute']>[0]): Decision {
+  #enqueue(task: TaskEntry, prepared: Parameters<AgentGuard['execute']>[0], key: string): Decision {
     this.#prune();
     const tool = prepared.action.tool;
     let total = 0;
@@ -631,7 +687,7 @@ export class DecisionService {
       queuedAt: this.#clock(),
       state: 'pending',
     });
-    const entry: PendingEntry = { view, prepared, task, state: 'pending', waiters: new Set() };
+    const entry: PendingEntry = { view, prepared, task, state: 'pending', key, waiters: new Set() };
     this.#pending.set(prepared.id, entry);
     return this.#approvalDecision(entry);
   }
@@ -659,7 +715,8 @@ export class DecisionService {
       const { tool, actionId } = entry.view;
       if (entry.state === 'closed' || entry.state === 'collected') {
         // Kept so the agent side can still learn the answer; forgotten after the longest wait.
-        if (now - entry.closedAt! >= this.#maxWait) this.#pending.delete(actionId);
+        // An hour at most: the entry still holds the call's arguments.
+        if (now - entry.closedAt! >= Math.min(this.#maxWait, 3_600_000)) this.#pending.delete(actionId);
         continue;
       }
       let code: string | undefined;

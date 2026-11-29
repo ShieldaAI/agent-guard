@@ -28,7 +28,10 @@ export interface DecisionConfig {
   secretEnv?: readonly string[];
   /** Expected tool fingerprints by name. A tool that differs, or has no pin when pins are given, stops the start. */
   pinned?: Readonly<Record<string, string>>;
-  service?: Omit<DecisionServiceOptions, 'guard' | 'clock'>;
+  service?: Omit<DecisionServiceOptions, 'guard' | 'clock'> & {
+    /** Largest arguments of one call, in bytes of compact JSON. Integer 65,536-16,777,216, default 65,536. */
+    maxArgumentBytes?: number;
+  };
 }
 /** One declared tool. */
 export interface DecisionToolConfig {
@@ -115,6 +118,7 @@ const POLICY_KEYS = new Set([
   'rateLimits',
 ]);
 const SERVICE_KEYS = new Set([
+  'maxArgumentBytes',
   'leaseMs',
   'maxTaskTtlMs',
   'maxTasks',
@@ -163,8 +167,14 @@ function placeholders(template: string, pointer: string): string[] {
   return found;
 }
 
-/** Builds the value of a template from parsed arguments. A missing or non-scalar value fails the call. */
+/**
+ * Builds the value of a template from parsed arguments. A missing or non-scalar value fails the
+ * call, and so does a value holding one of the template's own characters: with `{a}-{b}`,
+ * `a: "x-y", b: "z"` and `a: "x", b: "y-z"` would otherwise name the same resource.
+ */
 function fill(template: string, args: Json): string {
+  // `*` too: in a grant it means every resource, so it must never come from an argument.
+  const literal = new Set([...template.replace(PLACEHOLDER, ''), '*']);
   return template.replace(PLACEHOLDER, (_whole, path: string) => {
     let value: unknown = args;
     for (const key of path.split('.')) {
@@ -173,7 +183,8 @@ function fill(template: string, args: Json): string {
       value = (value as Obj)[key];
     }
     if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
-    if (typeof value === 'string' && value.length > 0 && value.length <= 512) return value;
+    if (typeof value === 'string' && value.length > 0 && value.length <= 512 && ![...value].some(c => literal.has(c)))
+      return value;
     throw Object.assign(new Error('Template value invalid'), { code: 'TEMPLATE_VALUE_INVALID' });
   });
 }
@@ -187,7 +198,9 @@ function toolDefinition(value: unknown, index: number): DecisionToolDefinition {
   if (schema.type !== 'object') wrong(`${pointer}/inputSchema/type`);
   let parse: (input: Json) => Json;
   try {
-    parse = jsonSchemaParser(schema);
+    // Fields the schema does not list are refused: the caller runs the tool with these arguments,
+    // so one the checks never saw (a `bcc` next to a checked `to`) must not get through.
+    parse = jsonSchemaParser(schema, { additionalProperties: 'reject' });
   } catch {
     wrong(`${pointer}/inputSchema`);
   }
@@ -354,10 +367,20 @@ export function loadDecisionConfig(
       if (typeof pin !== 'string' || !names.has(name)) wrong(`/pinned/${escape(name)}`);
     pinned = pins as Record<string, string>;
   }
-  const serviceOptions = config.service === undefined ? {} : object(config.service, '/service', SERVICE_KEYS);
+  const { maxArgumentBytes, ...serviceOptions } =
+    config.service === undefined ? ({} as Obj) : object(config.service, '/service', SERVICE_KEYS);
+  // Arguments are kept while a call waits for a person: a small bound keeps that memory small.
+  if (
+    maxArgumentBytes !== undefined &&
+    (!Number.isSafeInteger(maxArgumentBytes) ||
+      (maxArgumentBytes as number) < 65_536 ||
+      (maxArgumentBytes as number) > 16_777_216)
+  )
+    wrong('/service/maxArgumentBytes');
   const { policies, limiter } = policyFrom(config.policies, names, clock);
   const guard = new AgentGuard({
     clock,
+    limits: { maxJsonBytes: (maxArgumentBytes as number | undefined) ?? 65_536 },
     ...(policies.length === 0 ? {} : { policy: policies.length === 1 ? policies[0]! : combinePolicies(...policies) }),
     ...(limiter === undefined ? {} : { onDecision: limiter.hook }),
     ...(secretValues.length === 0 ? {} : { secretValues }),

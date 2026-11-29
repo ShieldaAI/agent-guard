@@ -37,8 +37,10 @@ def guard_tool(
     """Returns a CrewAI tool with the same name, description and schema whose calls go through ``guard``.
 
     A denial or a pending approval is returned to the agent as the guard's model-facing
-    message. Result caching is turned off on the copy: CrewAI answers a cached call without
-    running the tool, which would skip the guard's check and budget.
+    message. The copy never writes its results to CrewAI's cache, which answers a repeated call
+    without running the tool and so without the guard. CrewAI also reads that cache by tool
+    name for the whole crew: create the crew (or the agent) with ``cache=False`` so a result
+    another agent's tool of the same name cached cannot stand in for a decision.
     ``name`` is the tool's name in the server configuration; default ``tool.name``.
     """
     BaseTool = _base_tool()

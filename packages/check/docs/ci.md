@@ -148,7 +148,8 @@ with its own `.agc.yaml`. The text report has one row per repository with agents
 rules that fire in the most repositories. `--format json` has every finding per repository,
 `--format inventory` has each repository's inventory and `--format markdown` is a table for
 an issue or a wiki page. The run exits 1 when any repository has a finding at or above its own
-`fail_on` (or `--fail-on`, when given). Links in the folder are not followed. Options that
+`fail_on` (or `--fail-on`, when given), and 2 when a repository's `.agc.yaml` cannot be read,
+as a scan of that repository alone would. Links in the folder are not followed. Options that
 belong to one repository (`--base`, `--fix`, baselines, live evidence) are refused.
 
 To get the checkouts for a GitHub organization, a shallow clone is enough:
@@ -163,20 +164,22 @@ agent-guard-check --repos . --format json --output agents.json
 ## Backstage catalog
 
 ```sh
-agent-guard-check --format backstage --catalog-component component:default/billing-api --output agents.catalog.yaml
+agent-guard-check --format backstage --catalog-component component:default/billing-api --output agents.catalog.yaml --fail-on none
 ```
 
 `--format backstage` writes one catalog entity per agent: `kind: Resource`, `spec.type:
 ai-agent`, with `spec.dependencyOf` set to the component. Tags say what the agent can do with
 no approval (`no-approval-sends-data-out`). Annotations under `agent-guard.shielda.ai/` hold
 the agent ID, the file that defines it, each capability, the finding counts and the runtime
-checks. Register the file as a catalog location, or let CI write it next to
+checks. The counts cover findings about the agent and findings in the file that defines it
+(such as a wildcard allow in its settings), not findings elsewhere in the repository. Register the file as a catalog location, or let CI write it next to
 `catalog-info.yaml`.
 
 The owner comes from the agent's entry in `.agc-reviews.yaml`. A GitHub team (`@acme/payments`)
 becomes `group:default/payments`, a GitHub user (`@octocat`) becomes `user:default/octocat` (the
 names Backstage's GitHub organization import uses), and an entity reference is used as it is.
-Agents without a usable owner get `--catalog-owner` (default `unknown`). The component defaults
+Agents without a usable owner get `--catalog-owner` (default `unknown`), which takes the same
+forms. The component defaults
 to `component:default/<folder name>`. This is catalog data, not a Backstage plugin: Backstage
 shows it like any other resource.
 

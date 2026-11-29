@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { DecisionError } from './decide.js';
 import { loadDecisionConfig } from './decide-config.js';
-import { startDecisionServer } from './decide-http.js';
+import { startDecisionServer, weak } from './decide-http.js';
 
 const VERSION: string = (() => {
   try {
@@ -35,9 +35,10 @@ may run, runs it itself, and reports back. Every check is Agent Guard's own.
   --help          Print this help
 
 Environment:
-  ${TOKEN_ENV}   Admin token (43 or more base64url characters), required to serve.
-                 Use --new-token to make one. It is never read from the command line.
-  Names listed in "secretEnv" in the configuration.
+  ${TOKEN_ENV}
+                  Admin token (43 or more base64url characters), required to serve.
+                  Use --new-token to make one. It is never read from the command line.
+  Each name in "secretEnv" in the configuration, set to a value of 8 characters or more.
 
 API reference: https://github.com/ShieldaAI/agent-guard/blob/main/docs/decide-api.md
 `;
@@ -100,10 +101,16 @@ let loaded: ReturnType<typeof loadDecisionConfig>;
 try {
   loaded = loadDecisionConfig(parsed, { env: process.env });
 } catch (error) {
-  if (error instanceof DecisionError)
+  if (error instanceof DecisionError) {
+    const pointer = error.detail === undefined || error.detail === '' ? '/' : error.detail;
+    const secret = /^\/secretEnv\/(\d+)$/.exec(pointer);
+    const name = secret ? (parsed as { secretEnv?: unknown[] }).secretEnv?.[Number(secret[1])] : undefined;
     fail(
-      `${values.config}: invalid configuration at ${error.detail === undefined || error.detail === '' ? '/' : error.detail}.`,
+      typeof name === 'string'
+        ? `${values.config}: secretEnv names ${name.replace(/[^A-Za-z0-9_]/g, '?')}, which is not set or is shorter than 8 characters.`
+        : `${values.config}: invalid configuration at ${pointer}.`,
     );
+  }
   throw error;
 }
 const names = Object.keys(loaded.fingerprints);
@@ -116,9 +123,9 @@ if (values.check) {
 
 const adminToken = process.env[TOKEN_ENV];
 if (!adminToken) fail(`set ${TOKEN_ENV} to an admin token (agent-guard-decide --new-token makes one).`);
-if (!/^[A-Za-z0-9_-]{43,256}$/.test(adminToken))
-  fail(`${TOKEN_ENV} must be 43-256 base64url characters (32 random bytes or more).`);
-const port = values.port === undefined ? 8787 : Number(values.port);
+if (!/^[A-Za-z0-9_-]{43,256}$/.test(adminToken) || weak(adminToken))
+  fail(`${TOKEN_ENV} must be 43-256 random base64url characters (agent-guard-decide --new-token makes one).`);
+const port = values.port === undefined ? 8787 : /^\d{1,5}$/.test(values.port) ? Number(values.port) : -1;
 if (!Number.isSafeInteger(port) || port < 0 || port > 65_535) fail('--port must be an integer from 0 to 65535.');
 const host = values.host ?? '127.0.0.1';
 

@@ -264,3 +264,52 @@ test('--repos: refuses options that belong to one repository, and links are not 
   assert.equal(none.code, 0);
   assert.match(none.stderr, /no git checkouts found/);
 });
+
+// Found by the 1.9.0 reviews.
+
+test('backstage: names and owners Backstage would reject are never written', async t => {
+  for (const ref of ['group:default/team-', 'group:default/a.', 'x/-y']) assert.equal(isEntityRef(ref), false, ref);
+  assert.equal(ownerRef('@acme/team_'), undefined);
+  const dir = repo(t, { '.claude/settings.json': RISKY });
+  const owned = await run(
+    ['.', '--format', 'backstage', '--fail-on', 'none', '--catalog-owner', '@acme/payments'],
+    dir,
+  );
+  const [entity] = parseAllDocuments(owned.stdout).map(doc => doc.toJS());
+  assert.equal(entity.spec.owner, 'group:default/payments', 'a GitHub team, as in review records');
+  // The wildcard allow is a finding about the settings file that defines this agent: counted.
+  const counts = JSON.parse(entity.metadata.annotations['agent-guard.shielda.ai/findings']);
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  const all = JSON.parse((await run(['.', '--format', 'json', '--fail-on', 'none'], dir)).stdout).findings;
+  assert.equal(total, all.filter(f => f.location.file === '.claude/settings.json').length);
+});
+
+test('gitlab: Markdown from repository files stays text', async t => {
+  const dir = repo(t, {
+    '.claude/settings.json': JSON.stringify({
+      permissions: { allow: ['Bash(curl [x](https://evil.example) ![](https://evil.example/p.png):*)'] },
+    }),
+  });
+  for (const format of ['gitlab', 'gitlab-sast']) {
+    const text = (await run(['.', '--format', format, '--fail-on', 'none'], dir)).stdout;
+    assert.doesNotMatch(text, /[^\\]\[x\]\(https:\/\/evil/, format);
+    assert.doesNotMatch(text, /[^\\]!\[\]\(/, format);
+  }
+});
+
+test('--repos: an unreadable .agc.yaml stops the run, as it stops a scan of that repository', async t => {
+  const parent = mkdtempSync(join(tmpdir(), 'agc-org-'));
+  t.after(() => rmSync(parent, { recursive: true, force: true }));
+  const dir = join(parent, 'broken');
+  mkdirSync(dir);
+  git(dir, 'init', '-q');
+  write(dir, {
+    '.claude/settings.json': JSON.stringify({ permissions: { allow: ['Read'] } }),
+    '.agc.yaml': 'fail_on: bogus\n',
+  });
+  assert.equal((await run(['.'], dir)).code, 2, 'alone');
+  const result = await run(['--repos', parent], tmpdir());
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /\.agc\.yaml could not be read in broken/);
+  assert.match(result.stdout, /Could not read broken\/\.agc\.yaml/);
+});

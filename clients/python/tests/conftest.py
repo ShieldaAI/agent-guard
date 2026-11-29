@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 from typing import Iterator
 
@@ -59,9 +60,11 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Server]:
     config = tmp_path_factory.mktemp("decide") / "decide.json"
     config.write_text(json.dumps(CONFIG))
     token = secrets.token_urlsafe(32)
+    # Only what Node needs: PATH, and on Windows SYSTEMROOT.
+    env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT") if key in os.environ}
     process = subprocess.Popen(
         [node, str(CLI), "--config", str(config), "--port", "0"],
-        env={"PATH": os.environ.get("PATH", ""), "AGENT_GUARD_ADMIN_TOKEN": token},
+        env={**env, "AGENT_GUARD_ADMIN_TOKEN": token},
         stderr=subprocess.PIPE,
         text=True,
     )
@@ -71,6 +74,8 @@ def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Server]:
     if not match:
         process.kill()
         raise RuntimeError(f"decision server did not start: {line}{process.stderr.read()}")
+    # Keep reading the server's stderr, so its warnings can never fill the pipe and stall it.
+    threading.Thread(target=process.stderr.read, daemon=True).start()
     try:
         yield Server(match.group(1), token)
     finally:

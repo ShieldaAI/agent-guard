@@ -148,7 +148,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+# No proxies either: an HTTP_PROXY variable would otherwise receive the bearer token, even for
+# a server on 127.0.0.1. Put the server where the client reaches it directly.
+_OPENER = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
 
 
 def _jsonable(value: Any) -> Any:
@@ -168,7 +170,7 @@ def _jsonable(value: Any) -> Any:
 
 
 class _Transport:
-    def __init__(self, url: str, token: str, timeout: float) -> None:
+    def __init__(self, url: str, token: str, timeout: float, allow_insecure_http: bool = False) -> None:
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError("url must be an http:// or https:// URL")
@@ -178,10 +180,10 @@ class _Transport:
             raise ValueError("token must be a non-empty ASCII string")
         if not (isinstance(timeout, (int, float)) and 0 < timeout <= 300):
             raise ValueError("timeout must be between 0 and 300 seconds")
-        if parsed.scheme == "http" and not _loopback(parsed.hostname):
-            log.warning(
-                "Agent Guard: %s is plain HTTP to a non-loopback host; the token travels unencrypted.",
-                parsed.hostname,
+        if parsed.scheme == "http" and not _loopback(parsed.hostname) and not allow_insecure_http:
+            raise ValueError(
+                "plain http:// to a host other than this machine sends the token unencrypted; use https://, "
+                "or pass allow_insecure_http=True on a network you trust"
             )
         self._base = url.rstrip("/")
         self._token = token
@@ -237,6 +239,21 @@ class _Transport:
         if not isinstance(payload, dict):
             raise ServiceError("RESPONSE_INVALID", status=status)
         return payload
+
+
+def _cost(cost: Optional[Callable[[Any], int]], result: Any, allow: Allow) -> Optional[int]:
+    """The cost callback's answer, or None (charge the maximum) when it fails or is not an int."""
+    if cost is None:
+        return None
+    try:
+        value = cost(result)
+    except Exception as error:  # noqa: BLE001
+        log.warning("Agent Guard: the cost function for %s raised %s; charged in full", allow.tool, type(error).__name__)
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        log.warning("Agent Guard: the cost function for %s returned %r, not an int; charged in full", allow.tool, value)
+        return None
+    return value
 
 
 def _loopback(host: str) -> bool:
@@ -308,8 +325,8 @@ class AdminClient:
     it where a model's tools can read it.
     """
 
-    def __init__(self, url: str, admin_token: str, *, timeout: float = 10.0) -> None:
-        self._http = _Transport(url, admin_token, timeout)
+    def __init__(self, url: str, admin_token: str, *, timeout: float = 10.0, allow_insecure_http: bool = False) -> None:
+        self._http = _Transport(url, admin_token, timeout, allow_insecure_http)
 
     def create_task(
         self,
@@ -356,9 +373,18 @@ class AdminClient:
         """Counters, budget and revocation state, as the guard reports them."""
         return self._http.post("/v1/admin/task-status", {"taskId": task_id})
 
-    def pending(self) -> List[PendingAction]:
-        """Actions waiting for a person, oldest first."""
-        payload = self._http.post("/v1/admin/pending", {})
+    def pending(self, *, task_id: Optional[str] = None, tenant_id: Optional[str] = None) -> List[PendingAction]:
+        """Actions waiting for a person, oldest first, optionally for one task or tenant.
+
+        Each has ``state`` ``"pending"`` (approve or reject it) or ``"approved"`` (approved, and
+        the agent side has not collected it yet).
+        """
+        body: Dict[str, Any] = {}
+        if task_id is not None:
+            body["taskId"] = task_id
+        if tenant_id is not None:
+            body["tenantId"] = tenant_id
+        payload = self._http.post("/v1/admin/pending", body)
         items = payload.get("pending")
         if not isinstance(items, list):
             raise ServiceError("RESPONSE_INVALID", detail="pending")
@@ -404,8 +430,8 @@ class TaskClient:
     It holds one task's token, which can do nothing but decide, wait and report for that task.
     """
 
-    def __init__(self, url: str, token: str, *, timeout: float = 10.0) -> None:
-        self._http = _Transport(url, token, timeout)
+    def __init__(self, url: str, token: str, *, timeout: float = 10.0, allow_insecure_http: bool = False) -> None:
+        self._http = _Transport(url, token, timeout, allow_insecure_http)
 
     # -- the protocol ------------------------------------------------------------------------
 
@@ -470,7 +496,7 @@ class TaskClient:
         except BaseException:
             self._report_quietly(allow, "failed")
             raise
-        self._report_quietly(allow, "succeeded", cost(result) if cost else None)
+        self._report_quietly(allow, "succeeded", _cost(cost, result, allow))
         return result
 
     async def arun(
@@ -490,32 +516,41 @@ class TaskClient:
         except BaseException:
             await asyncio.to_thread(self._report_quietly, allow, "failed")
             raise
-        await asyncio.to_thread(self._report_quietly, allow, "succeeded", cost(result) if cost else None)
+        await asyncio.to_thread(self._report_quietly, allow, "succeeded", _cost(cost, result, allow))
         return result
 
     def tool(
         self,
-        name: Optional[str] = None,
+        name: Union[str, Callable[..., Any], None] = None,
         *,
         wait_for_approval: Optional[float] = None,
         cost: Optional[Callable[[Any], int]] = None,
-    ) -> Callable[[F], F]:
+    ) -> Any:
         """Decorator: every call of the function goes through the guard first.
 
-        The guard sees the arguments by parameter name, as a JSON object, and the function runs
-        with the arguments it checked. Works on plain and ``async`` functions. ``name`` defaults
-        to the function's name and must match a tool in the server's configuration.
+        The guard sees the arguments by parameter name, as a JSON object, defaults included, and
+        the function runs with the arguments it checked (after a JSON round trip: a tuple arrives
+        as a list, a date as a string). Works on plain and ``async`` functions, as ``@guard.tool``
+        or ``@guard.tool("name")``. ``name`` defaults to the function's name and must match a tool
+        in the server's configuration. For a method, call ``guard.run`` inside it instead.
         """
+        if callable(name):
+            return self.tool()(name)
 
         def decorate(function: F) -> F:
             signature = inspect.signature(function)
             for parameter in signature.parameters.values():
                 if parameter.kind in (parameter.POSITIONAL_ONLY, parameter.VAR_POSITIONAL):
                     raise TypeError("guarded functions take their arguments by name (no *args or positional-only)")
+            first = next(iter(signature.parameters), None)
+            if first in ("self", "cls"):
+                raise TypeError("guard.tool() decorates plain functions; in a method, call guard.run(...) instead")
             tool_name = name or function.__name__
 
             def arguments(args: tuple, kwargs: dict) -> Dict[str, Any]:
                 bound = signature.bind(*args, **kwargs)
+                # Defaults are sent too: the guard checks every value the function will see.
+                bound.apply_defaults()
                 result: Dict[str, Any] = {}
                 for key, value in bound.arguments.items():
                     if signature.parameters[key].kind is inspect.Parameter.VAR_KEYWORD:
@@ -566,5 +601,13 @@ class TaskClient:
         # server records an unreported call as failed when its lease ends.
         try:
             self.report(allow.action_id, outcome, actual_cost)
+        except ServiceError as error:
+            if error.code == "REQUEST_INVALID" and error.detail == "actualCost" and actual_cost is not None:
+                # A cost outside 0..maxCost: report without it, so the full maximum is charged
+                # and the slot is freed now rather than when the lease ends.
+                log.warning("Agent Guard: cost %r for %s is outside its maximum; charged in full", actual_cost, allow.tool)
+                self._report_quietly(allow, outcome)
+            else:
+                log.warning("Agent Guard: could not report %s for %s (%s)", outcome, allow.tool, error)
         except Exception as error:  # noqa: BLE001
             log.warning("Agent Guard: could not report %s for %s (%s)", outcome, allow.tool, error)

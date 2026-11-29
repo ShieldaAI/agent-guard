@@ -235,3 +235,67 @@ def test_a_lost_report_does_not_lose_the_result(fake: Any, caplog: Any) -> None:
     # The fake answers the report with an allow too, which is not a report: the client logs it.
     assert client.run("t", {"x": 1}, lambda args: args["x"] + 1) == 2
     assert "could not report" in caplog.text
+
+
+# Found by the 1.9.0 reviews.
+
+
+def test_calling_again_after_approval_runs_the_approved_action(task: TaskClient, admin: AdminClient) -> None:
+    @task.tool
+    def ticket_close(id: str) -> str:
+        return "closed"
+
+    with pytest.raises(ApprovalPending) as first:
+        ticket_close(id="42")
+    with pytest.raises(ApprovalPending) as second:
+        ticket_close(id="42")
+    assert second.value.action_id == first.value.action_id, "not queued twice"
+    assert len(admin.pending(task_id=task.task_id)) == 1  # type: ignore[attr-defined]
+    admin.approve(first.value.action_id, approver_id="lead-3")
+    assert ticket_close(id="42") == "closed"
+    assert admin.pending(task_id=task.task_id) == []  # type: ignore[attr-defined]
+
+
+def test_defaults_are_checked_and_methods_are_refused(task: TaskClient) -> None:
+    @task.tool("ticket_read")
+    def read(id: str = "7") -> str:
+        return id
+
+    with pytest.raises(ToolDenied) as caught:
+        read()
+    assert caught.value.code == "GRANT_DENIED", "the default 7 was sent and checked"
+    assert read("42") == "42"
+    with pytest.raises(TypeError, match="guard.run"):
+
+        class Desk:
+            @task.tool("ticket_read")
+            def read(self, id: str) -> str: ...
+
+
+def test_a_bad_cost_never_holds_the_slot(task: TaskClient, caplog: Any) -> None:
+    @task.tool("ticket_bill", cost=lambda result: 50)
+    def over(id: str) -> str:
+        return "billed"
+
+    assert over(id="42") == "billed"
+    assert task.status()["concurrent"] == 0
+    assert task.status()["spent"] == 10, "charged its maximum"
+
+    @task.tool("ticket_bill", cost=lambda result: result["missing"])
+    def raising(id: str) -> dict:
+        return {}
+
+    assert raising(id="42") == {}
+    assert task.status()["concurrent"] == 0
+    assert "charged in full" in caplog.text
+
+
+def test_plain_http_to_another_host_is_refused_and_proxies_are_not_used(monkeypatch: Any) -> None:
+    with pytest.raises(ValueError, match="allow_insecure_http"):
+        TaskClient("http://guard.internal:8787", "agd_x")
+    TaskClient("http://guard.internal:8787", "agd_x", allow_insecure_http=True)
+    TaskClient("https://guard.internal", "agd_x")
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+    from shieldaai.agent_guard import _client
+
+    assert not any(isinstance(h, __import__("urllib.request").request.ProxyHandler) and h.proxies for h in _client._OPENER.handlers)

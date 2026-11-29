@@ -1,8 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Annotated
 
 import pytest
+
+# Module level: LangChain resolves these annotations from the module's globals.
+try:
+    from langchain_core.tools import InjectedToolArg, InjectedToolCallId
+except ImportError:  # the tests that use them skip
+    InjectedToolArg = InjectedToolCallId = None  # type: ignore[assignment,misc]
 
 from shieldaai.agent_guard import TaskClient
 
@@ -85,3 +92,31 @@ def test_crewai_tools_are_decided_and_never_cached(task: TaskClient) -> None:
     assert guarded.cache_function({"id": "42"}, "ticket 42") is False
     assert ran == ["42"]
     assert task.status()["calls"] == 1
+
+
+def test_langchain_injected_arguments_and_artifacts(task: TaskClient) -> None:
+    pytest.importorskip("langchain_core")
+    from langchain_core.tools import tool
+
+    from shieldaai.agent_guard.langchain import guard_tool
+
+    @tool
+    def ticket_read(id: str, user: Annotated[str, InjectedToolArg], call: Annotated[str, InjectedToolCallId]) -> str:
+        """Read one support ticket."""
+        return f"{id} for {user} in {call}"
+
+    guarded = guard_tool(task, ticket_read)
+    message = guarded.invoke(
+        {"type": "tool_call", "id": "call-9", "name": "ticket_read", "args": {"id": "42", "user": "u7"}}
+    )
+    assert message.content == "42 for u7 in call-9", message.content
+
+    @tool("ticket_read", response_format="content_and_artifact")
+    def with_artifact(id: str) -> tuple:
+        """Read one support ticket."""
+        return f"ticket {id}", {"raw": id}
+
+    message = guard_tool(task, with_artifact).invoke(
+        {"type": "tool_call", "id": "call-10", "name": "ticket_read", "args": {"id": "42"}}
+    )
+    assert message.content == "ticket 42" and message.artifact == {"raw": "42"}

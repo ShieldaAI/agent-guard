@@ -30,6 +30,11 @@ export interface DecisionServerOptions {
   maxActiveRequests?: number;
   /** Requests per minute per token. Integer 1-1,000,000, default 1,200. */
   requestsPerMinutePerCredential?: number;
+  /**
+   * Requests one token may have in progress at once (a held `/v1/wait` counts), so one task
+   * cannot take every slot from the others. Integer 1-4,096, default 8.
+   */
+  maxActiveRequestsPerCredential?: number;
 }
 
 /** A running decision server. */
@@ -61,12 +66,11 @@ const STATUS: Readonly<Record<string, number>> = Object.freeze({
   APPROVAL_NOT_ACCEPTED: 409,
   REQUEST_TOO_LARGE: 413,
   TASK_LIMIT: 429,
-  APPROVAL_LIMIT: 429,
   REQUEST_RATE_LIMITED: 429,
   REQUEST_TIMEOUT: 408,
   INTERNAL_ERROR: 500,
 });
-const RETRYABLE = new Set(['TASK_LIMIT', 'APPROVAL_LIMIT', 'REQUEST_RATE_LIMITED', 'REQUEST_TIMEOUT']);
+const RETRYABLE = new Set(['TASK_LIMIT', 'REQUEST_RATE_LIMITED', 'REQUEST_TIMEOUT']);
 const TASK_ROUTES = new Set(['/v1/decide', '/v1/wait', '/v1/report', '/v1/task']);
 const ADMIN_ROUTES = new Set([
   '/v1/admin/create-task',
@@ -85,6 +89,10 @@ class HttpError extends Error {
   }
 }
 type Body = { readonly [key: string]: Json };
+/** A token with few distinct characters (`aaaa…`) was typed, not generated. */
+export function weak(token: string): boolean {
+  return new Set(token).size < 16;
+}
 const digest = (token: string): Buffer => createHash('sha256').update(token).digest();
 
 function bounded(value: number | undefined, fallback: number, min: number, max: number, name: string): number {
@@ -94,7 +102,10 @@ function bounded(value: number | undefined, fallback: number, min: number, max: 
   return selected;
 }
 function only(body: Body, allowed: readonly string[]): void {
-  for (const key of Object.keys(body)) if (!allowed.includes(key)) throw new DecisionError('REQUEST_INVALID', key);
+  for (const key of Object.keys(body))
+    if (!allowed.includes(key))
+      // The field's name only when it looks like one: an error never repeats request data.
+      throw new DecisionError('REQUEST_INVALID', /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key) ? key : 'body');
 }
 async function readBody(request: IncomingMessage, limit: number): Promise<Body> {
   if (request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json')
@@ -133,6 +144,7 @@ export async function startDecisionServer(options: DecisionServerOptions): Promi
     throw new DecisionError('INVALID_OPTIONS', 'service');
   if (typeof options.adminToken !== 'string' || !/^[A-Za-z0-9_-]{43,256}$/.test(options.adminToken))
     throw new DecisionError('INVALID_OPTIONS', 'adminToken');
+  if (weak(options.adminToken)) throw new DecisionError('INVALID_OPTIONS', 'adminToken');
   const adminHash = digest(options.adminToken);
   const host = options.host ?? '127.0.0.1';
   if (typeof host !== 'string' || (isIP(host) === 0 && host !== 'localhost'))
@@ -149,10 +161,18 @@ export async function startDecisionServer(options: DecisionServerOptions): Promi
     1_000_000,
     'requestsPerMinutePerCredential',
   );
+  const perCredentialActive = bounded(
+    options.maxActiveRequestsPerCredential,
+    8,
+    1,
+    4_096,
+    'maxActiveRequestsPerCredential',
+  );
   // Approvals and revocations stay reachable while agents use every other slot.
   const adminReserve = Math.max(1, Math.floor(maxActive / 8));
   const windows = new Map<string, { started: number; count: number }>();
   let active = 0;
+  const activePerCredential = new Map<string, number>();
   const charge = (credential: Buffer, now: number): void => {
     const key = credential.toString('hex');
     let window = windows.get(key);
@@ -200,8 +220,13 @@ export async function startDecisionServer(options: DecisionServerOptions): Promi
         only(body, ['taskId']);
         return service.status(body.taskId as string);
       case '/v1/admin/pending':
-        only(body, []);
-        return { pending: service.pending() };
+        only(body, ['taskId', 'tenantId']);
+        return {
+          pending: service.pending({
+            ...(body.taskId === undefined ? {} : { taskId: body.taskId as string }),
+            ...(body.tenantId === undefined ? {} : { tenantId: body.tenantId as string }),
+          }),
+        };
       case '/v1/admin/approve':
         only(body, ['actionId', 'approverId']);
         return service.approve(body.actionId as string, { approverId: body.approverId as string });
@@ -221,6 +246,7 @@ export async function startDecisionServer(options: DecisionServerOptions): Promi
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       let counted = false;
+      let credentialKey = '';
       const respond = (status: number, value: unknown) => {
         if (res.headersSent || res.destroyed) return;
         res.writeHead(status);
@@ -249,6 +275,10 @@ export async function startDecisionServer(options: DecisionServerOptions): Promi
           if (admin ? !timingSafeEqual(hash, adminHash) : taskId === undefined) throw new HttpError('UNAUTHENTICATED');
           charge(hash, performance.now());
           if (active >= (admin ? maxActive : maxActive - adminReserve)) throw new HttpError('REQUEST_RATE_LIMITED');
+          credentialKey = hash.toString('hex');
+          const mine = activePerCredential.get(credentialKey) ?? 0;
+          if (!admin && mine >= perCredentialActive) throw new HttpError('REQUEST_RATE_LIMITED');
+          activePerCredential.set(credentialKey, mine + 1);
           active += 1;
           counted = true;
           let timedOut = false;
@@ -274,7 +304,9 @@ export async function startDecisionServer(options: DecisionServerOptions): Promi
                 ? 'INTERNAL_ERROR'
                 : error.code
               : 'INTERNAL_ERROR';
-          if (code === 'INTERNAL_ERROR')
+          // A client that went away mid-request is not a server fault: nothing to log.
+          const gone = req.destroyed || res.destroyed || (error as NodeJS.ErrnoException)?.code === 'ECONNRESET';
+          if (code === 'INTERNAL_ERROR' && !gone)
             process.emitWarning('Agent Guard decision server: internal error', {
               code: 'AGENT_GUARD_DECIDE_INTERNAL',
               detail: error instanceof Error ? (error.stack ?? error.message) : String(error),
@@ -284,7 +316,12 @@ export async function startDecisionServer(options: DecisionServerOptions): Promi
             error: { code, ...(detail === undefined ? {} : { detail }), retryable: RETRYABLE.has(code) },
           });
         } finally {
-          if (counted) active -= 1;
+          if (counted) {
+            active -= 1;
+            const left = (activePerCredential.get(credentialKey) ?? 1) - 1;
+            if (left > 0) activePerCredential.set(credentialKey, left);
+            else activePerCredential.delete(credentialKey);
+          }
         }
       })();
     },
