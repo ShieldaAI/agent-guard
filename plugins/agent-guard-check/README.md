@@ -120,7 +120,7 @@ counts as a risk. The full rule list is in
 - In CI: the [Agent Guard Check GitHub Action](https://github.com/ShieldaAI/agent-guard/tree/main/packages/check#github-action)
   fails a pull request that widens an agent's authority.
 - On every Claude Code session: the `--hook` mode checks your local and personal settings at
-  session start. See [the hook docs](https://github.com/ShieldaAI/agent-guard/tree/main/packages/check#on-every-claude-code-session---hook).
+  session start. See [the hook docs](https://github.com/ShieldaAI/agent-guard/blob/main/packages/check/docs/what-it-reads.md#on-every-claude-code-session---hook).
 
 ## Support and license
 

@@ -3,6 +3,14 @@
 Start with the [project README](../README.md) for what Agent Guard is and a five-minute
 example. The [glossary](glossary.md) defines the terms.
 
+## Check a repository
+
+| Page | What it is for |
+| --- | --- |
+| [Agent Guard Check](../packages/check/README.md) | Scan agent configuration; report what a pull request widened. |
+| [How it compares](comparison.md) | Snyk agent-scan, AgentShield and MCP gateways, side by side. |
+| [Rules](../packages/check/docs/rules.md) | Every rule with examples. |
+
 ## Use it
 
 | Page | What it is for |

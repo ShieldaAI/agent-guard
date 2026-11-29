@@ -26,7 +26,7 @@ The package is experimental (version `0.1.0a1`).
 - **An Agent Guard executor that runs the inventory observer.** The host (your
   trusted application code) starts it with `startInventoryServer()` and issues an
   `agi_v1.…` observer token; see the
-  [executor guide](../../packages/executor/README.md#inventory-experimental).
+  [executor guide](../../packages/executor/docs/guide.md#inventory-experimental).
   The [agent cartography guide](../../docs/guides/agent-cartography.md) walks
   through the whole setup, executor included.
 
@@ -345,7 +345,7 @@ Rules worth knowing when you read the graph:
 
 The host writes the manifest; it is an assertion, not a verified claim, and it
 never changes grants. See the
-[executor guide](../../packages/executor/README.md#inventory-experimental)
+[executor guide](../../packages/executor/docs/guide.md#inventory-experimental)
 for its shape and [how agents get onto the map](../../docs/guides/agent-cartography.md#how-agents-get-onto-the-map).
 
 - **Nodes:** `GuardAgent`, `GuardOwner`, `GuardCredentialReference`,
