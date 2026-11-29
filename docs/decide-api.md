@@ -85,9 +85,10 @@ Each tool is checked as a [guard tool](../packages/core/README.md) would be:
 - **`inputSchema`**: arguments are checked against it first. A mismatch is denied with
   `ARGUMENT_INVALID` and a hint the model can act on, for example `SCHEMA_REQUIRED`. Fields the
   schema does not list are refused (`SCHEMA_ADDITIONAL_PROPERTIES`): the caller runs the tool
-  with these arguments, so none may skip the checks. A schema that accepts any extra field
-  (`additionalProperties: true` or `{}`, at any depth) is refused when the server starts; a typed
-  map such as `additionalProperties: { "type": "string" }` is fine.
+  with these arguments, so none may skip the checks. At the top level `additionalProperties`
+  must be absent or `false`; deeper down it must be `false` or say what the values are (a
+  `type`, an `enum` or a `const`, as in `{ "type": "string" }`). Anything else is refused when the
+  server starts.
 - **`resource`**: what the call touches, built from the arguments: `ticket:{id}` with `id: "42"`
   is `ticket:42`. A task may only call a tool on the resources it was granted. A placeholder
   names a string or integer argument, and its top-level field must be required. With two or
@@ -184,7 +185,11 @@ here, and the server keeps only its SHA-256 digest.
 
 ### Task routes (the agent side)
 
-**`POST /v1/decide`** `{ "tool": "ticket_read", "args": { "id": "42" } }` answers with one of:
+**`POST /v1/decide`** `{ "tool": "ticket_read", "args": { "id": "42" }, "callId": "c-81f3" }` answers
+with one of the three decisions below. `callId` (optional; letters, digits and `._:-`, up to 128)
+makes the request safe to repeat: the same task sending the same `callId` again within `leaseMs`
+gets the first answer back instead of a second call, so after a timeout just send it again.
+Reusing a `callId` for another tool or other arguments is refused (`REQUEST_INVALID`).
 
 ```json
 { "decision": "allow", "tool": "ticket_read", "actionId": "…", "digest": "sha256:…",
@@ -207,11 +212,11 @@ Nothing may run. `message` is written for the model: give it to the model as the
   "message": "This action is waiting for approval from a person. …" }
 ```
 
-A person has to approve it first. The message tells the model so, and that the same call will
-run once approved. Asking `decide` again for the same call (same tool,
-arguments and resource) returns the same action rather than queuing it twice, and once a person
-approved it, that `decide` collects the approval and answers `allow`. So an agent that simply
-retries later, or a framework that calls the tool again, picks the approval up.
+A person has to approve it first. The message tells the model so, and that the same call will run
+once approved. Asking `decide` again for the same call (same tool, arguments and resource) returns
+the same action rather than queuing it twice, and once a person approved it, that `decide`
+collects the approval and answers `allow`. So an agent that simply retries later, or a framework
+that calls the tool again, picks the approval up.
 
 **`POST /v1/wait`** `{ "actionId", "timeoutMs": 25000 }` asks again about an action that needed
 approval. It holds the request up to `timeoutMs` (0-30,000, default 0: answer at once) and
@@ -255,7 +260,8 @@ does. If no report arrives within `leaseMs` (default 60 seconds), or before the 
 if that comes first, the call is recorded as failed (`TOOL_FAILED`, detail `LEASE_EXPIRED`): its
 effect is unknown, it is charged in full and its slot is freed. A late report then gets that
 result back. A `decide` whose answer the caller never received (a timeout, a dropped connection)
-also holds its slot until its lease ends.
+holds its slot until its lease ends, unless the caller sends it again with the same `callId` and
+so gets the answer.
 
 What the server cannot do: stop a call the caller has already started, see its result, or know
 whether the caller really ran it with the allowed arguments. `actualCost` is what the caller
@@ -295,13 +301,13 @@ that function.
 | `approvalTtlMs` | 600,000 | 1,000-86,400,000 |
 | `maxArgumentBytes` | 65,536 | 65,536-16,777,216 (over HTTP, the request body limit applies too) |
 
-The HTTP server takes request bodies up to 1 MiB, 1,200 requests a minute per token, 8 requests
-in progress per task token and 128 in all. It keeps one in eight of those slots for admin
-routes, so approvals and revocations get through while agents are busy, and one task cannot
-take every slot from the others. It accepts 256 connections. Off loopback, put it behind a
-proxy that limits connections per client: anyone who can open connections can use them up
-before sending a token. On loopback, the same is true of any process on the machine. `startDecisionServer()` takes an
-option for each limit, and `agent-guard-decide` reads them from a `server` section:
+The HTTP server takes request bodies up to 1 MiB, 1,200 requests a minute per token, 8 requests in
+progress per task token and 128 in all. It keeps one in eight of those slots for admin routes, so
+approvals and revocations get through while agents are busy, and one task cannot take every slot
+from the others. It accepts 256 connections. Off loopback, put it behind a proxy that limits
+connections per client: anyone who can open connections can use them up before sending a token. On
+loopback, the same is true of any process on the machine. `startDecisionServer()` takes an option
+for each limit, and `agent-guard-decide` reads them from a `server` section:
 
 ```json
 "server": { "maxActiveRequestsPerCredential": 16, "requestsPerMinutePerCredential": 3000 }

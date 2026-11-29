@@ -307,3 +307,15 @@ def test_plain_http_to_another_host_is_refused_and_proxies_are_not_used(monkeypa
     from shieldaai.agent_guard import _client
 
     assert not any(isinstance(h, __import__("urllib.request").request.ProxyHandler) and h.proxies for h in _client._OPENER.handlers)
+
+
+def test_a_repeated_call_id_returns_the_first_answer(task: TaskClient) -> None:
+    first = task.decide("ticket_read", {"id": "42"}, call_id="call-1")
+    again = task.decide("ticket_read", {"id": "42"}, call_id="call-1")
+    assert isinstance(first, Allow) and isinstance(again, Allow)
+    assert again.action_id == first.action_id
+    assert task.status()["calls"] == 1, "the repeat started nothing"
+    with pytest.raises(ServiceError) as reused:
+        task.decide("ticket_read", {"id": "43"}, call_id="call-1")
+    assert reused.value.code == "REQUEST_INVALID" and reused.value.detail == "callId"
+    task.report(first.action_id, "succeeded")

@@ -187,9 +187,13 @@ export async function startDecisionServer(options: DecisionServerOptions): Promi
   const handle = async (route: string, body: Body, taskId: string | undefined): Promise<unknown> => {
     switch (route) {
       case '/v1/decide':
-        only(body, ['tool', 'args']);
+        only(body, ['tool', 'args', 'callId']);
         if (typeof body.tool !== 'string') throw new DecisionError('REQUEST_INVALID', 'tool');
-        return service.decide(taskId!, { tool: body.tool, ...(body.args === undefined ? {} : { args: body.args }) });
+        return service.decide(taskId!, {
+          tool: body.tool,
+          ...(body.args === undefined ? {} : { args: body.args }),
+          ...(body.callId === undefined ? {} : { callId: body.callId as string }),
+        });
       case '/v1/wait':
         only(body, ['actionId', 'timeoutMs']);
         if (body.timeoutMs !== undefined && typeof body.timeoutMs !== 'number')

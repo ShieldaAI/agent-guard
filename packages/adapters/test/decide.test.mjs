@@ -825,6 +825,22 @@ test('a schema that accepts extra fields is refused at load, at any depth', () =
   assert.throws(() => load(value), { detail: '/tools/0/inputSchema/properties/meta/additionalProperties' });
   value.tools[0].inputSchema.properties.meta.additionalProperties = { type: 'string' };
   assert.doesNotThrow(() => load(value), 'a typed map is a declared shape');
+  for (const loose of [{ description: 'x' }, { not: { type: 'null' } }, { anyOf: [{ type: 'string' }] }]) {
+    value.tools[0].inputSchema.properties.meta.additionalProperties = loose;
+    assert.throws(() => load(value), { detail: '/tools/0/inputSchema/properties/meta/additionalProperties' });
+  }
+  value.tools[0].inputSchema.properties.meta.additionalProperties = { type: 'string' };
+  for (const root of [{ type: 'string' }, true]) {
+    value.tools[0].inputSchema.additionalProperties = root;
+    assert.throws(
+      () => load(value),
+      { detail: '/tools/0/inputSchema/additionalProperties' },
+      'no extra arguments at all',
+    );
+  }
+  delete value.tools[0].inputSchema.additionalProperties;
+  value.tools[0].inputSchema.properties = { id: { type: 'string' }, additionalProperties: {} };
+  assert.doesNotThrow(() => load(value), 'a field may be called additionalProperties');
 });
 
 test('an approval survives a cost denial that only reserved cost causes', async () => {
@@ -843,7 +859,9 @@ test('an approval survives a cost denial that only reserved cost causes', async 
   const asked = await service.decide(taskId, { tool: 'refund', args: { id: '42' } });
   const held = await service.decide(taskId, { tool: 'customer_read', args: { id: '42' } });
   service.approve(asked.actionId, { approverId: 'lead-3' });
-  assert.equal((await service.wait(taskId, asked.actionId)).code, 'COST_BUDGET_EXCEEDED');
+  const kept = await service.wait(taskId, asked.actionId);
+  assert.equal(kept.code, 'COST_BUDGET_EXCEEDED');
+  assert.equal(kept.retryable, true, 'the approval was kept, so asking again can work');
   await service.report(taskId, held.actionId, { outcome: 'succeeded', actualCost: 0 });
   assert.equal((await service.wait(taskId, asked.actionId)).decision, 'allow', 'the person need not approve again');
 });
@@ -866,9 +884,9 @@ test('the configuration can set the HTTP limits agent-guard-decide uses', async 
   const loaded = load(config({ server: { maxActiveRequestsPerCredential: 16, requestsPerMinutePerCredential: 50 } }));
   assert.deepEqual({ ...loaded.server }, { maxActiveRequestsPerCredential: 16, requestsPerMinutePerCredential: 50 });
   assert.throws(() => load(config({ server: { nope: 1 } })), { detail: '/server/nope' });
-  const bad = cli(['--config', configFile(config({ server: { maxActiveRequests: 1 } }))], {
-    AGENT_GUARD_ADMIN_TOKEN: randomBytes(32).toString('base64url'),
-  });
+  // --check refuses what serving would.
+  const bad = cli(['--check', '--config', configFile(config({ server: { maxActiveRequests: 1 } }))]);
+  assert.equal(bad.status, 2);
   assert.match(bad.stderr, /invalid configuration at \/server\/maxActiveRequests/);
   const asked = await loaded.service.decide(
     loaded.service.createTask({
@@ -880,4 +898,21 @@ test('the configuration can set the HTTP limits agent-guard-decide uses', async 
     { tool: 'ticket_close', args: { id: '42' } },
   );
   assert.match(asked.message, /Once a person has approved it, the same call with the same arguments will run/);
+});
+
+test('a repeated callId returns the first answer instead of starting a second call', async () => {
+  const { service, id } = desk({ budget: { maxConcurrent: 3 } });
+  const first = await service.decide(id, { tool: 'ticket_read', args: { id: '42' }, callId: 'c-1' });
+  const again = await service.decide(id, { tool: 'ticket_read', args: { id: '42' }, callId: 'c-1' });
+  assert.equal(again.actionId, first.actionId);
+  assert.equal(service.status(id).calls, 1);
+  await assert.rejects(service.decide(id, { tool: 'ticket_read', args: { id: '7' }, callId: 'c-1' }), {
+    code: 'REQUEST_INVALID',
+    detail: 'callId',
+  });
+  await assert.rejects(service.decide(id, { tool: 'ticket_read', args: { id: '42' }, callId: 'bad id' }), {
+    detail: 'callId',
+  });
+  const other = await service.decide(id, { tool: 'ticket_read', args: { id: '42' }, callId: 'c-2' });
+  assert.notEqual(other.actionId, first.actionId, 'a new callId is a new call');
 });

@@ -316,6 +316,8 @@ export class DecisionService {
   readonly #leases = new Map<string, Lease>();
   readonly #finished = new Map<string, Finished>();
   readonly #pending = new Map<string, PendingEntry>();
+  /** Answers by task and `callId`, oldest first, kept for `leaseMs`. */
+  readonly #calls = new Map<string, { asked: string; answer: Promise<Decision>; at: number }>();
   #sweptAt = Number.NEGATIVE_INFINITY;
 
   constructor(options: DecisionServiceOptions) {
@@ -451,10 +453,35 @@ export class DecisionService {
     return this.#guard.snapshot(this.#task(taskId).handle);
   }
 
-  /** Decides one call. Never throws for a guard decision: denials come back as `deny`. */
-  async decide(taskId: string, request: { tool: string; args?: Json }): Promise<Decision> {
+  /**
+   * Decides one call. Never throws for a guard decision: denials come back as `deny`.
+   *
+   * `callId` makes the request safe to repeat: the same task sending the same `callId` again
+   * within `leaseMs` gets the first answer back (the same `actionId`) instead of a second call,
+   * so a caller that lost an answer to a timeout can simply ask again. Reusing a `callId` for a
+   * different tool or arguments is refused with REQUEST_INVALID.
+   */
+  async decide(taskId: string, request: { tool: string; args?: Json; callId?: string }): Promise<Decision> {
     const task = this.#task(taskId);
     if (request === null || typeof request !== 'object') invalid('request');
+    if (request.callId === undefined) return this.#decide(task, request);
+    if (typeof request.callId !== 'string' || !ID.test(request.callId)) invalid('callId');
+    const slot = `${task.id}\u0000${request.callId}`;
+    const asked = canonical([request.tool, request.args ?? {}]);
+    const earlier = this.#calls.get(slot);
+    if (earlier) {
+      if (earlier.asked !== asked) invalid('callId');
+      return earlier.answer;
+    }
+    if (this.#calls.size >= MAX_FINISHED) this.#calls.delete(this.#calls.keys().next().value!);
+    const answer = this.#decide(task, request);
+    this.#calls.set(slot, { asked, answer, at: this.#clock() });
+    // A request that failed (not a decision) leaves no record, so it can be sent again.
+    answer.catch(() => this.#calls.delete(slot));
+    return answer;
+  }
+
+  async #decide(task: TaskEntry, request: { tool: string; args?: Json }): Promise<Decision> {
     const tool = text(request.tool, 'tool', 256);
     if (!this.#tools.has(tool)) return deny(tool, 'TOOL_UNKNOWN');
     let prepared: Parameters<AgentGuard['execute']>[0];
@@ -534,6 +561,8 @@ export class DecisionService {
     if (passing && entry.state === 'collected') {
       entry.state = 'approved';
       delete entry.closedAt;
+      // The approval is kept, so the agent side may ask again.
+      if (!decision.retryable) return Object.freeze({ ...decision, retryable: true });
     } else if (entry.state === 'collected') this.#close(entry, decision);
     return decision;
   }
@@ -644,6 +673,9 @@ export class DecisionService {
     for (const entry of [...this.#tasks.values()]) if (now >= entry.deadline + this.#leaseMs) this.#retire(entry);
     for (const [id, finished] of this.#finished)
       if (now - finished.at >= this.#leaseMs) this.#finished.delete(id);
+      else break;
+    for (const [slot, call] of this.#calls)
+      if (now - call.at >= this.#leaseMs) this.#calls.delete(slot);
       else break;
     this.#prune();
   }

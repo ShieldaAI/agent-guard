@@ -16,6 +16,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, TypeVar, Union
 
 from ._errors import ApprovalPending, ServiceError, ToolDenied
@@ -435,9 +436,24 @@ class TaskClient:
 
     # -- the protocol ------------------------------------------------------------------------
 
-    def decide(self, tool: str, args: Optional[Mapping[str, Any]] = None) -> Decision:
-        """Asks whether one call may run. Denials are returned, not raised."""
-        return _decision(self._http.post("/v1/decide", {"tool": tool, "args": dict(args or {})}))
+    def decide(
+        self, tool: str, args: Optional[Mapping[str, Any]] = None, *, call_id: Optional[str] = None
+    ) -> Decision:
+        """Asks whether one call may run. Denials are returned, not raised.
+
+        With ``call_id`` the request is safe to repeat: asking again with the same ID returns
+        the first answer instead of starting a second call. After a timeout or a dropped
+        connection it is asked once more with the same ID.
+        """
+        body: Dict[str, Any] = {"tool": tool, "args": dict(args or {})}
+        if call_id is not None:
+            body["callId"] = call_id
+        try:
+            return _decision(self._http.post("/v1/decide", body))
+        except ServiceError as error:
+            if call_id is None or error.code not in ("TIMEOUT", "CONNECTION_FAILED"):
+                raise
+            return _decision(self._http.post("/v1/decide", body))
 
     def wait(self, action_id: str, timeout: float = 0.0) -> Decision:
         """Asks again about an action that needed approval, waiting up to ``timeout`` seconds.
@@ -489,7 +505,7 @@ class TaskClient:
         still waits for a person after ``wait_for_approval`` seconds (default: do not wait).
         If ``call`` raises, the failure is reported and the exception propagates.
         """
-        decision = self.decide(tool, args)
+        decision = self.decide(tool, args, call_id=uuid.uuid4().hex)
         allow = self._settle(decision, wait_for_approval)
         try:
             result = call(dict(allow.args))
@@ -509,7 +525,7 @@ class TaskClient:
         cost: Optional[Callable[[Any], int]] = None,
     ) -> Any:
         """Like ``run`` for a coroutine ``call``; the HTTP requests run in a worker thread."""
-        decision = await asyncio.to_thread(self.decide, tool, args)
+        decision = await asyncio.to_thread(self.decide, tool, args, call_id=uuid.uuid4().hex)
         allow = await asyncio.to_thread(self._settle, decision, wait_for_approval)
         try:
             result = await call(dict(allow.args))

@@ -8,16 +8,17 @@
   `loadDecisionConfig` and `startDecisionServer` from `@shieldaai/agent-guard-adapters/decide`:
   the guard decides a tool call that runs outside the process (a Python agent, an MCP gateway,
   another service). The caller asks `/v1/decide`, runs the tool itself with the returned arguments
-  and reports with `/v1/report`. Every check is the guard's own. An allowed call holds a
+  and reports with `/v1/report`. The checks are the guard's own. An allowed call holds a
   concurrency slot and its maximum cost until it is reported, and a call never reported is
   recorded as failed (effect unknown) when its lease ends. Approvals are collected with
-  `/v1/wait`, or by asking `decide` again for the same call, which never queues it twice. Tools
-  are declared in JSON, with resource templates such as `ticket:{id}`. Arguments their schema does
-  not list are refused, and so is a schema that accepts any extra field. Between two placeholders
-  a template needs a separator, which values may not contain, so two argument sets never name the
-  same resource. The built-in policies and rate limits are available. Admin and task routes take
-  separate bearer tokens, each task token may have 8 requests in progress (configurable), and
-  browsers are refused. See [docs/decide-api.md](docs/decide-api.md).
+  `/v1/wait`, or by asking `decide` again for the same call, which never queues it twice; a
+  `callId` makes `decide` safe to repeat after a lost answer. Tools are declared in JSON, with
+  resource templates such as `ticket:{id}`. Arguments their schema does not list are refused, and
+  so is a schema that accepts any extra field. Between two placeholders a template needs a
+  separator, which values may not contain, so two argument sets never name the same resource. The
+  built-in policies and rate limits are available. Admin and task routes take separate bearer
+  tokens, each task token may have 8 requests in progress (configurable), and browsers are
+  refused. See [docs/decide-api.md](docs/decide-api.md).
 - New Python client `shieldaai-agent-guard` 0.1.0 (PyPI, `clients/python`): a `@guard.tool()`
   decorator for plain and async functions, an admin client for tasks and approvals, and helpers
   for LangChain, LangGraph and CrewAI. No runtime dependencies. It ignores proxy settings and

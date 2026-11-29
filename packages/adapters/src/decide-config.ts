@@ -138,13 +138,15 @@ const SERVICE_KEYS = new Set([
   'maxWaitMs',
   'approvalTtlMs',
 ]);
-const SERVER_KEYS = new Set([
-  'maxActiveRequests',
-  'maxActiveRequestsPerCredential',
-  'requestsPerMinutePerCredential',
-  'maxRequestBytes',
-  'requestTimeoutMs',
-]);
+// The ranges startDecisionServer() accepts, so --check refuses what serving would.
+const SERVER_RANGES: Readonly<Record<string, readonly [number, number]>> = {
+  maxActiveRequests: [2, 4_096],
+  maxActiveRequestsPerCredential: [1, 4_096],
+  requestsPerMinutePerCredential: [1, 1_000_000],
+  maxRequestBytes: [1_024, 16_777_216],
+  requestTimeoutMs: [1_000, 120_000],
+};
+const SERVER_KEYS = new Set(Object.keys(SERVER_RANGES));
 const MODES = new Set(['allow', 'require_approval', 'deny']);
 const NAME = /^[A-Za-z0-9_.:-]{1,128}$/;
 const PLACEHOLDER = /\{([^{}]*)\}/g;
@@ -187,16 +189,34 @@ function openObject(schema: unknown, pointer: string): string | undefined {
   if (schema === null || typeof schema !== 'object') return undefined;
   for (const [key, value] of Object.entries(schema)) {
     const here = `${pointer}/${escape(key)}`;
+    // Under these keywords the keys are field names: only their values are schemas.
     if (
-      key === 'additionalProperties' &&
-      (value === true || (value !== null && typeof value === 'object' && Object.keys(value).length === 0))
-    )
-      return here;
+      (key === 'properties' || key === 'patternProperties' || key === '$defs') &&
+      value !== null &&
+      typeof value === 'object'
+    ) {
+      for (const [name, field] of Object.entries(value)) {
+        const found = openObject(field, `${here}/${escape(name)}`);
+        if (found !== undefined) return found;
+      }
+      continue;
+    }
+    if (key === 'additionalProperties' && value !== false && !constrained(value)) return here;
     // `properties` holds field names, not keywords: look inside each field's schema.
     const found = openObject(value, here);
     if (found !== undefined) return found;
   }
   return undefined;
+}
+
+/** A schema that says what its values are: a `type`, an `enum` or a `const`. */
+function constrained(schema: unknown): boolean {
+  return (
+    schema !== null &&
+    typeof schema === 'object' &&
+    !Array.isArray(schema) &&
+    ('type' in schema || 'enum' in schema || 'const' in schema)
+  );
 }
 
 /** The placeholders in a template; throws on a malformed one. */
@@ -253,6 +273,10 @@ function toolDefinition(value: unknown, index: number): DecisionToolDefinition {
   if (typeof tool.description !== 'string' || tool.description.trim() === '') wrong(`${pointer}/description`);
   const schema = object(tool.inputSchema, `${pointer}/inputSchema`);
   if (schema.type !== 'object') wrong(`${pointer}/inputSchema/type`);
+  // The arguments themselves take no extra fields at all; deeper down, a map must say what its
+  // values are.
+  if (schema.additionalProperties !== undefined && schema.additionalProperties !== false)
+    wrong(`${pointer}/inputSchema/additionalProperties`);
   const open = openObject(schema, `${pointer}/inputSchema`);
   if (open !== undefined) wrong(open);
   let parse: (input: Json) => Json;
@@ -470,7 +494,9 @@ export function loadDecisionConfig(
   const server: Record<string, number> = {};
   if (config.server !== undefined)
     for (const [key, value] of Object.entries(object(config.server, '/server', SERVER_KEYS))) {
-      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) wrong(`/server/${key}`);
+      const [min, max] = SERVER_RANGES[key]!;
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max)
+        wrong(`/server/${key}`);
       server[key] = value;
     }
   return Object.freeze({ guard, service, fingerprints, server: Object.freeze(server) });

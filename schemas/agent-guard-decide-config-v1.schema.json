@@ -178,7 +178,7 @@
           "minLength": 1
         },
         "inputSchema": {
-          "description": "JSON Schema for the arguments, checked before anything else. Supported keywords are those of `jsonSchemaParser` (no `$ref`).",
+          "description": "JSON Schema for the arguments, checked before anything else. Supported keywords are those of `jsonSchemaParser` (no `$ref`). Fields it does not list are refused; at the top level `additionalProperties` must be absent or false, and deeper down false or a schema with a `type`, `enum` or `const`.",
           "type": "object",
           "required": [
             "type"

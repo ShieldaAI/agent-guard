@@ -144,11 +144,15 @@ for item in admin.pending(tenant_id=reviewer.tenant_id):
         admin.approve(item.action_id, approver_id=reviewer.id)   # or admin.reject(item.action_id)
 ```
 
-The agent collects the approval by calling the tool again with the same arguments, with
+The agent collects the approval by calling the tool again with the same arguments, by calling
 `guard.wait(action_id, timeout=...)`, or in the call itself when the decorator was given
 `wait_for_approval`.
 
 ## Connections
+
+Each call through the decorator, `run` or the framework helpers sends a fresh `callId` with its
+decision. If the answer is lost to a timeout or a dropped connection, the client asks once more
+with the same ID and gets the first answer back, so a retry never starts a second call.
 
 The client never follows a redirect and ignores proxy settings such as `HTTP_PROXY`, so the
 token goes only to the URL you gave. Plain `http://` is accepted for this machine
