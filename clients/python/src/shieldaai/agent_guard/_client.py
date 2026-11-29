@@ -549,8 +549,14 @@ class TaskClient:
 
             def arguments(args: tuple, kwargs: dict) -> Dict[str, Any]:
                 bound = signature.bind(*args, **kwargs)
-                # Defaults are sent too: the guard checks every value the function will see.
+                given = set(bound.arguments)
+                # Defaults are sent too, so the guard checks every value the function will see. A
+                # default of None is left out: the function gets None either way, and a schema
+                # rarely allows null.
                 bound.apply_defaults()
+                for key in list(bound.arguments):
+                    if key not in given and bound.arguments[key] is None:
+                        del bound.arguments[key]
                 result: Dict[str, Any] = {}
                 for key, value in bound.arguments.items():
                     if signature.parameters[key].kind is inspect.Parameter.VAR_KEYWORD:

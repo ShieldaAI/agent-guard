@@ -45,17 +45,21 @@ def guard_tool(
     ``name`` is the tool's name in the server configuration; default ``tool.name``.
     """
     BaseTool, StructuredTool, ToolException = _imports()
+    from langchain_core.messages import ToolMessage
+
     if not isinstance(tool, BaseTool):
         raise TypeError("guard_tool expects a LangChain BaseTool")
     guarded_name = name or tool.name
-    visible = _fields(tool.tool_call_schema)
+    injected_fields = _injected_fields(tool)
     call_id_field = _call_id_field(tool)
     artifact = getattr(tool, "response_format", "content") == "content_and_artifact"
     as_tool_call = artifact or call_id_field is not None
 
     def split(kwargs: Dict[str, Any]):  # type: ignore[no-untyped-def]
-        checked = {key: value for key, value in kwargs.items() if key in visible}
-        injected = {key: value for key, value in kwargs.items() if key not in visible}
+        # Only fields the tool marks as injected stay out of the decision. Everything else goes to
+        # the guard, so an argument the schema does not list is refused there, never passed on.
+        checked = {key: value for key, value in kwargs.items() if key not in injected_fields}
+        injected = {key: value for key, value in kwargs.items() if key in injected_fields}
         return checked, injected
 
     def tool_input(args: Dict[str, Any], injected: Dict[str, Any]) -> Any:
@@ -67,7 +71,9 @@ def guard_tool(
         return {"type": "tool_call", "id": call_id or "agent-guard", "name": tool.name, "args": merged}
 
     def output(result: Any) -> Any:
-        if not as_tool_call:
+        # A ToolCall invocation returns a ToolMessage, unless the tool returned something LangChain
+        # passes through as it is (a LangGraph Command, for one): that goes back unchanged.
+        if not as_tool_call or not isinstance(result, ToolMessage):
             return result
         return (result.content, result.artifact) if artifact else result.content
 
@@ -140,7 +146,15 @@ def config_entry(tool: Any, *, resource: str, **flags: Any) -> Dict[str, Any]:
     if "$defs" in schema or "$ref" in repr(schema):
         raise ValueError(f"{tool.name}: the argument schema uses $ref; flatten nested models first")
     schema = {key: value for key, value in schema.items() if key not in ("title", "description")}
-    schema.setdefault("additionalProperties", False)
+    args_schema = tool.args_schema
+    allows_extra = (
+        getattr(args_schema, "model_config", {}).get("extra") == "allow"
+        if not isinstance(args_schema, dict)
+        else args_schema.get("additionalProperties", False) is not False
+    )
+    if allows_extra or schema.get("additionalProperties", False) is not False:
+        raise ValueError(f"{tool.name}: the argument schema accepts extra fields (extra='allow'); the server refuses that")
+    schema["additionalProperties"] = False
     return {
         "name": tool.name,
         "description": tool.description,
@@ -150,14 +164,27 @@ def config_entry(tool: Any, *, resource: str, **flags: Any) -> Dict[str, Any]:
     }
 
 
-def _fields(schema: Any) -> Set[str]:
-    """Field names of a pydantic model or a JSON Schema dict."""
-    fields = getattr(schema, "model_fields", None)
-    if isinstance(fields, dict):
-        return set(fields)
-    if isinstance(schema, dict):
-        return set(schema.get("properties", {}))
-    return set()
+def _marked(tool: Any, kind: Any) -> Set[str]:
+    """Fields of a pydantic ``args_schema`` annotated with ``kind`` or a subclass of it.
+
+    A JSON Schema dict cannot mark a field as injected, so it has none.
+    """
+    found: Set[str] = set()
+    fields = getattr(tool.args_schema, "model_fields", None)
+    if not isinstance(fields, dict):
+        return found
+    for field, info in fields.items():
+        for item in getattr(info, "metadata", ()):
+            if (isinstance(item, type) and issubclass(item, kind)) or isinstance(item, kind):
+                found.add(field)
+    return found
+
+
+def _injected_fields(tool: Any) -> Set[str]:
+    """Arguments LangChain or LangGraph fill in (``InjectedToolArg``, ``InjectedState``, ...)."""
+    from langchain_core.tools import InjectedToolArg
+
+    return _marked(tool, InjectedToolArg)
 
 
 def _call_id_field(tool: Any) -> Optional[str]:
@@ -166,10 +193,7 @@ def _call_id_field(tool: Any) -> Optional[str]:
         from langchain_core.tools import InjectedToolCallId
     except ImportError:  # pragma: no cover - older langchain-core
         return None
-    for field, info in getattr(tool.args_schema, "model_fields", {}).items():
-        if any(item is InjectedToolCallId or isinstance(item, InjectedToolCallId) for item in info.metadata):
-            return field
-    return None
+    return next(iter(sorted(_marked(tool, InjectedToolCallId))), None)
 
 
 def _model_text(error: GuardError) -> str:

@@ -287,9 +287,16 @@ test('backstage: names and owners Backstage would reject are never written', asy
 test('gitlab: Markdown from repository files stays text', async t => {
   const dir = repo(t, {
     '.claude/settings.json': JSON.stringify({
-      permissions: { allow: ['Bash(curl [x](https://evil.example) ![](https://evil.example/p.png):*)'] },
+      permissions: { allow: ['Bash(curl [x](https://evil.example) ![](https://evil.example/p.png) :*)'] },
     }),
   });
+  // GitLab references in SAST text stay text too.
+  const { escapeGitlab } = await import('../dist/integrations.js');
+  // Each reference is broken by a backslash or a word joiner (from escapeMd).
+  const joiner = String.fromCharCode(0x2060);
+  const escaped = escapeGitlab('ping @evil and #12, !3, &4, $5, %6, ~bug');
+  assert.doesNotMatch(escaped, new RegExp(`(^|[^\\\\${joiner}])[@#!&$%~](?=\\w)`), escaped);
+  assert.match(escaped, /ping /);
   for (const format of ['gitlab', 'gitlab-sast']) {
     const text = (await run(['.', '--format', format, '--fail-on', 'none'], dir)).stdout;
     assert.doesNotMatch(text, /[^\\]\[x\]\(https:\/\/evil/, format);
@@ -312,4 +319,6 @@ test('--repos: an unreadable .agc.yaml stops the run, as it stops a scan of that
   assert.equal(result.code, 2);
   assert.match(result.stderr, /\.agc\.yaml could not be read in broken/);
   assert.match(result.stdout, /Could not read broken\/\.agc\.yaml/);
+  const markdown = await run(['--repos', parent, '--format', 'markdown'], tmpdir());
+  assert.match(markdown.stdout, /- Could not read broken\/\.agc\.yaml/, 'the Markdown report shows it too');
 });

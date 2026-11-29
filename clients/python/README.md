@@ -95,9 +95,12 @@ call instead.
 
 - `max_concurrent` (default 1) is how many calls may run at once. Set it to at least the number
   of tool calls a model may make in one turn, or the extra ones are denied with
-  `CONCURRENCY_EXCEEDED`.
-- The guard sees every argument by name, defaults included, and the function runs with the
-  values it checked after a JSON round trip: a tuple arrives as a list, a date as a string.
+  `CONCURRENCY_EXCEEDED`. The server lets one task token have 8 requests in progress (a call
+  waiting for approval counts); raise `server.maxActiveRequestsPerCredential` in its
+  configuration for more.
+- The guard sees every argument by name, defaults included (except a default of `None`, which is
+  not sent), so the schema must list every parameter. The function runs with the values it
+  checked after a JSON round trip: a tuple arrives as a list, a date as a string.
 - `@guard.tool` and `@guard.tool("name")` both work, on `def` and `async def`. For a method, call
   `guard.run("name", args, call)` inside it.
 - `cost=lambda result: ...` reports what the call cost. A cost that fails or is out of range is
@@ -113,7 +116,10 @@ agent = create_react_agent(model, guard_tools(guard, [ticket_read, ticket_close]
 ```
 
 Each guarded tool keeps its name, description and schema. A denial reaches the model as the
-tool's error message, so the agent reads why instead of stopping. `config_entry(tool,
+tool's error message, so the agent reads why instead of stopping. Arguments the tool marks as
+injected (`InjectedToolArg`, `InjectedState`, `InjectedToolCallId`) are filled in by your code
+or LangGraph, so they are not sent to the guard and it does not check them; every other
+argument is. A tool that returns a LangGraph `Command` returns it unchanged. `config_entry(tool,
 resource="ticket:{id}")` builds the server configuration entry from a LangChain tool, so the
 server checks the same schema the model is shown.
 
@@ -138,8 +144,9 @@ for item in admin.pending(tenant_id=reviewer.tenant_id):
         admin.approve(item.action_id, approver_id=reviewer.id)   # or admin.reject(item.action_id)
 ```
 
-The agent collects the approval by calling the tool again, with `guard.wait(action_id,
-timeout=...)`, or in the call itself when the decorator was given `wait_for_approval`.
+The agent collects the approval by calling the tool again with the same arguments, with
+`guard.wait(action_id, timeout=...)`, or in the call itself when the decorator was given
+`wait_for_approval`.
 
 ## Connections
 

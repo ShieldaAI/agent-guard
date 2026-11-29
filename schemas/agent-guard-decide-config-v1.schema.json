@@ -46,6 +46,43 @@
         "type": "string"
       }
     },
+    "server": {
+      "description": "Limits of the HTTP server `agent-guard-decide` runs.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxActiveRequests": {
+          "description": "Requests handled at once. Default 128.",
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 4096
+        },
+        "maxActiveRequestsPerCredential": {
+          "description": "Requests one task token may have in progress (a held wait counts). Default 8.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "requestsPerMinutePerCredential": {
+          "description": "Requests per minute per token. Default 1200.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000
+        },
+        "maxRequestBytes": {
+          "description": "Largest request body. Default 1048576.",
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 16777216
+        },
+        "requestTimeoutMs": {
+          "description": "Time to receive a request. Default 10000.",
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 120000
+        }
+      }
+    },
     "service": {
       "type": "object",
       "additionalProperties": false,
@@ -91,6 +128,12 @@
           "type": "integer",
           "minimum": 1000,
           "maximum": 86400000
+        },
+        "maxArgumentBytes": {
+          "description": "Largest arguments of one call, in bytes of compact JSON. Default 65536. Over HTTP the request body limit also applies.",
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 16777216
         }
       }
     }
@@ -147,7 +190,7 @@
           }
         },
         "resource": {
-          "description": "The resource the call touches, checked against the task's grants, for example `ticket:{id}`. A placeholder's value may not contain the template's own characters (with `ticket:{id}`, no `:`).",
+          "description": "The resource the call touches, checked against the task's grants, for example `ticket:{id}`. With two or more placeholders, the text between them must hold a separator (not a letter or digit), which values may not contain; no value may contain `*`.",
           "$ref": "#/$defs/template"
         },
         "external": {

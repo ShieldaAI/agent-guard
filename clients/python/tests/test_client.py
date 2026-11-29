@@ -5,7 +5,7 @@ import http.server
 import json
 import threading
 import time
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 
@@ -270,6 +270,14 @@ def test_defaults_are_checked_and_methods_are_refused(task: TaskClient) -> None:
         class Desk:
             @task.tool("ticket_read")
             def read(self, id: str) -> str: ...
+
+
+def test_a_none_default_is_not_sent(task: TaskClient) -> None:
+    @task.tool("ticket_read")
+    def read(id: str, note: Optional[str] = None) -> str:
+        return f"{id}:{note}"
+
+    assert read(id="42") == "42:None", "the schema has no note field, and None is not sent"
 
 
 def test_a_bad_cost_never_holds_the_slot(task: TaskClient, caplog: Any) -> None:

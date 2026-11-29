@@ -28,6 +28,14 @@ export interface DecisionConfig {
   secretEnv?: readonly string[];
   /** Expected tool fingerprints by name. A tool that differs, or has no pin when pins are given, stops the start. */
   pinned?: Readonly<Record<string, string>>;
+  /** Limits of the HTTP server `agent-guard-decide` runs (see `DecisionServerOptions`). */
+  server?: {
+    maxActiveRequests?: number;
+    maxActiveRequestsPerCredential?: number;
+    requestsPerMinutePerCredential?: number;
+    maxRequestBytes?: number;
+    requestTimeoutMs?: number;
+  };
   service?: Omit<DecisionServiceOptions, 'guard' | 'clock'> & {
     /** Largest arguments of one call, in bytes of compact JSON. Integer 65,536-16,777,216, default 65,536. */
     maxArgumentBytes?: number;
@@ -82,6 +90,8 @@ export interface LoadedDecisionConfig {
   readonly service: DecisionService;
   /** Fingerprint of each registered tool, by name. */
   readonly fingerprints: Readonly<Record<string, string>>;
+  /** The `server` section, for `startDecisionServer()`; checked there. */
+  readonly server: Readonly<Record<string, number>>;
 }
 
 const TOP_KEYS = new Set([
@@ -93,6 +103,7 @@ const TOP_KEYS = new Set([
   'secretEnv',
   'pinned',
   'service',
+  'server',
 ]);
 const TOOL_KEYS = new Set([
   'name',
@@ -127,6 +138,13 @@ const SERVICE_KEYS = new Set([
   'maxWaitMs',
   'approvalTtlMs',
 ]);
+const SERVER_KEYS = new Set([
+  'maxActiveRequests',
+  'maxActiveRequestsPerCredential',
+  'requestsPerMinutePerCredential',
+  'maxRequestBytes',
+  'requestTimeoutMs',
+]);
 const MODES = new Set(['allow', 'require_approval', 'deny']);
 const NAME = /^[A-Za-z0-9_.:-]{1,128}$/;
 const PLACEHOLDER = /\{([^{}]*)\}/g;
@@ -154,6 +172,33 @@ function stringList(value: unknown, pointer: string): string[] {
   return [...(value as string[])];
 }
 
+/**
+ * The pointer of the first `additionalProperties: true` (or `{}`) in a schema. Such an object
+ * takes fields nobody checked, and the caller would run the tool with them.
+ */
+function openObject(schema: unknown, pointer: string): string | undefined {
+  if (Array.isArray(schema)) {
+    for (const [index, item] of schema.entries()) {
+      const found = openObject(item, `${pointer}/${index}`);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  if (schema === null || typeof schema !== 'object') return undefined;
+  for (const [key, value] of Object.entries(schema)) {
+    const here = `${pointer}/${escape(key)}`;
+    if (
+      key === 'additionalProperties' &&
+      (value === true || (value !== null && typeof value === 'object' && Object.keys(value).length === 0))
+    )
+      return here;
+    // `properties` holds field names, not keywords: look inside each field's schema.
+    const found = openObject(value, here);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 /** The placeholders in a template; throws on a malformed one. */
 function placeholders(template: string, pointer: string): string[] {
   if (template.length === 0 || template.length > 1024) wrong(pointer);
@@ -164,17 +209,29 @@ function placeholders(template: string, pointer: string): string[] {
   }
   // Braces left after removing well-formed placeholders mean a typo such as `{id`.
   if (/[{}]/.test(template.replace(PLACEHOLDER, ''))) wrong(pointer);
+  // Between two placeholders there must be a separator (not a letter or digit), which values may
+  // not contain: `{a}{b}` or `{a}x{b}` could name one resource from different arguments.
+  for (const gap of gaps(template)) if (separators(gap).size === 0) wrong(pointer);
   return found;
+}
+/** The literal text between consecutive placeholders. */
+function gaps(template: string): string[] {
+  return template
+    .split(PLACEHOLDER)
+    .filter((_part, index, parts) => index % 2 === 0 && index > 0 && index < parts.length - 1);
+}
+function separators(text: string): Set<string> {
+  return new Set([...text].filter(char => !/[\p{L}\p{N}]/u.test(char)));
 }
 
 /**
  * Builds the value of a template from parsed arguments. A missing or non-scalar value fails the
- * call, and so does a value holding one of the template's own characters: with `{a}-{b}`,
- * `a: "x-y", b: "z"` and `a: "x", b: "y-z"` would otherwise name the same resource.
+ * call, and so does a value holding a separator from between two placeholders: with `{a}-{b}`,
+ * `a: "x-y", b: "z"` and `a: "x", b: "y-z"` would otherwise name the same resource. `*` is
+ * refused in every value.
  */
 function fill(template: string, args: Json): string {
-  // `*` too: in a grant it means every resource, so it must never come from an argument.
-  const literal = new Set([...template.replace(PLACEHOLDER, ''), '*']);
+  const forbidden = new Set(['*', ...gaps(template).flatMap(gap => [...separators(gap)])]);
   return template.replace(PLACEHOLDER, (_whole, path: string) => {
     let value: unknown = args;
     for (const key of path.split('.')) {
@@ -182,9 +239,9 @@ function fill(template: string, args: Json): string {
         throw Object.assign(new Error('Template value missing'), { code: 'TEMPLATE_VALUE_MISSING' });
       value = (value as Obj)[key];
     }
-    if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
-    if (typeof value === 'string' && value.length > 0 && value.length <= 512 && ![...value].some(c => literal.has(c)))
-      return value;
+    const text = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : value;
+    if (typeof text === 'string' && text.length > 0 && text.length <= 512 && ![...text].some(c => forbidden.has(c)))
+      return text;
     throw Object.assign(new Error('Template value invalid'), { code: 'TEMPLATE_VALUE_INVALID' });
   });
 }
@@ -196,6 +253,8 @@ function toolDefinition(value: unknown, index: number): DecisionToolDefinition {
   if (typeof tool.description !== 'string' || tool.description.trim() === '') wrong(`${pointer}/description`);
   const schema = object(tool.inputSchema, `${pointer}/inputSchema`);
   if (schema.type !== 'object') wrong(`${pointer}/inputSchema/type`);
+  const open = openObject(schema, `${pointer}/inputSchema`);
+  if (open !== undefined) wrong(open);
   let parse: (input: Json) => Json;
   try {
     // Fields the schema does not list are refused: the caller runs the tool with these arguments,
@@ -408,5 +467,11 @@ export function loadDecisionConfig(
     // The guard rejected a definition the checks above let through.
     throw new DecisionError('INVALID_OPTIONS', '/tools');
   }
-  return Object.freeze({ guard, service, fingerprints });
+  const server: Record<string, number> = {};
+  if (config.server !== undefined)
+    for (const [key, value] of Object.entries(object(config.server, '/server', SERVER_KEYS))) {
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) wrong(`/server/${key}`);
+      server[key] = value;
+    }
+  return Object.freeze({ guard, service, fingerprints, server: Object.freeze(server) });
 }

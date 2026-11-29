@@ -777,3 +777,107 @@ test('CLI: a missing secret is named, and a port must be digits', () => {
     /random base64url/,
   );
 });
+
+// Found by the second round of reviews.
+
+test('templates accept ordinary values; only separators between placeholders are refused', async () => {
+  const strings = {
+    type: 'object',
+    properties: { owner: { type: 'string' }, name: { type: 'string' }, to: { type: 'string' } },
+  };
+  const tool = (resource, extra = {}) => ({
+    name: 't',
+    description: 'd',
+    inputSchema: { ...strings, required: ['owner', 'name', 'to'] },
+    resource,
+    ...extra,
+  });
+  const { service } = load({
+    version: 1,
+    tools: [tool('repo:{owner}/{name}', { external: true, recipient: 'mailto:{to}' })],
+  });
+  const { taskId } = service.createTask({
+    principalId: 'p',
+    tenantId: 'acme',
+    grants: [{ tool: 't', resources: ['repo:octocat/hello-world', 'repo:secret-co/ticket'] }],
+    budget: { maxCalls: 9, ttlMs: 60_000, maxConcurrent: 9 },
+    allowedRecipients: ['mailto:alice@example.com'],
+  });
+  const ask = args => service.decide(taskId, { tool: 't', args: { to: 'alice@example.com', ...args } });
+  assert.equal((await ask({ owner: 'octocat', name: 'hello-world' })).resourceId, 'repo:octocat/hello-world');
+  assert.equal(
+    (await ask({ owner: 'secret-co', name: 'ticket' })).decision,
+    'allow',
+    'letters of the template are fine',
+  );
+  assert.equal((await ask({ owner: 'octocat/hello-world', name: 'x' })).detail, 'TEMPLATE_VALUE_INVALID');
+  for (const resource of ['{owner}{name}', '{owner}x{name}'])
+    assert.throws(() => load({ version: 1, tools: [tool(resource)] }), { detail: '/tools/0/resource' }, resource);
+});
+
+test('a schema that accepts extra fields is refused at load, at any depth', () => {
+  const value = config();
+  value.tools[0].inputSchema = {
+    type: 'object',
+    properties: { id: { type: 'string' }, meta: { type: 'object', additionalProperties: true } },
+    required: ['id'],
+  };
+  assert.throws(() => load(value), { detail: '/tools/0/inputSchema/properties/meta/additionalProperties' });
+  value.tools[0].inputSchema.properties.meta.additionalProperties = { type: 'string' };
+  assert.doesNotThrow(() => load(value), 'a typed map is a declared shape');
+});
+
+test('an approval survives a cost denial that only reserved cost causes', async () => {
+  const value = config();
+  value.tools.push({ ...value.tools[1], name: 'refund', resource: 'refund:{id}', maxCost: 5 });
+  const { service } = load(value);
+  const { taskId } = service.createTask({
+    principalId: 'p',
+    tenantId: 'acme',
+    grants: [
+      { tool: 'customer_read', resources: ['customer:42'] },
+      { tool: 'refund', resources: ['refund:42'] },
+    ],
+    budget: { maxCalls: 9, ttlMs: 60_000, maxConcurrent: 9, maxCost: 8 },
+  });
+  const asked = await service.decide(taskId, { tool: 'refund', args: { id: '42' } });
+  const held = await service.decide(taskId, { tool: 'customer_read', args: { id: '42' } });
+  service.approve(asked.actionId, { approverId: 'lead-3' });
+  assert.equal((await service.wait(taskId, asked.actionId)).code, 'COST_BUDGET_EXCEEDED');
+  await service.report(taskId, held.actionId, { outcome: 'succeeded', actualCost: 0 });
+  assert.equal((await service.wait(taskId, asked.actionId)).decision, 'allow', 'the person need not approve again');
+});
+
+test('nested field names that are not identifiers never reach an error detail', () => {
+  const { service } = desk();
+  assert.throws(
+    () =>
+      service.createTask({
+        principalId: 'p',
+        tenantId: 't',
+        grants: [{ tool: 'x', resources: ['r'], '<img src=x>': 1 }],
+        budget: { maxCalls: 1, ttlMs: 1_000 },
+      }),
+    { detail: 'grants/0' },
+  );
+});
+
+test('the configuration can set the HTTP limits agent-guard-decide uses', async () => {
+  const loaded = load(config({ server: { maxActiveRequestsPerCredential: 16, requestsPerMinutePerCredential: 50 } }));
+  assert.deepEqual({ ...loaded.server }, { maxActiveRequestsPerCredential: 16, requestsPerMinutePerCredential: 50 });
+  assert.throws(() => load(config({ server: { nope: 1 } })), { detail: '/server/nope' });
+  const bad = cli(['--config', configFile(config({ server: { maxActiveRequests: 1 } }))], {
+    AGENT_GUARD_ADMIN_TOKEN: randomBytes(32).toString('base64url'),
+  });
+  assert.match(bad.stderr, /invalid configuration at \/server\/maxActiveRequests/);
+  const asked = await loaded.service.decide(
+    loaded.service.createTask({
+      principalId: 'p',
+      tenantId: 'acme',
+      grants: [{ tool: 'ticket_close', resources: ['ticket:42'] }],
+      budget: { maxCalls: 1, ttlMs: 60_000 },
+    }).taskId,
+    { tool: 'ticket_close', args: { id: '42' } },
+  );
+  assert.match(asked.message, /Once a person has approved it, the same call with the same arguments will run/);
+});

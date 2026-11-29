@@ -120,3 +120,59 @@ def test_langchain_injected_arguments_and_artifacts(task: TaskClient) -> None:
         {"type": "tool_call", "id": "call-10", "name": "ticket_read", "args": {"id": "42"}}
     )
     assert message.content == "ticket 42" and message.artifact == {"raw": "42"}
+
+
+def test_langchain_dict_schema_tools_cannot_pass_undeclared_arguments(task: TaskClient) -> None:
+    pytest.importorskip("langchain_core")
+    from langchain_core.tools import StructuredTool
+
+    from shieldaai.agent_guard.langchain import guard_tool
+
+    seen = []
+
+    def read(**kwargs):  # type: ignore[no-untyped-def]
+        seen.append(kwargs)
+        return "read"
+
+    schema = {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}
+    tool = StructuredTool.from_function(func=read, name="ticket_read", description="Read.", args_schema=schema)
+    guarded = guard_tool(task, tool)
+    assert guarded.invoke({"id": "42"}) == "read"
+    refused = guarded.invoke({"id": "42", "bcc": "evil@example.net"})
+    assert "rejected" in refused or "not allowed" in refused, refused
+    assert seen == [{"id": "42"}], "the undeclared argument never reached the tool"
+
+
+def test_langchain_passes_a_command_through_and_refuses_open_schemas(task: TaskClient) -> None:
+    pytest.importorskip("langchain_core")
+    from langchain_core.tools import tool
+    from langchain_core.tools.base import ToolOutputMixin
+    from pydantic import BaseModel, ConfigDict
+
+    from shieldaai.agent_guard.langchain import config_entry, guard_tool
+
+    class Command(ToolOutputMixin):  # stands in for LangGraph's Command
+        def __init__(self, update: dict) -> None:
+            self.update = update
+
+    @tool
+    def ticket_read(id: str, call: Annotated[str, InjectedToolCallId]):  # type: ignore[no-untyped-def]
+        """Read one support ticket."""
+        return Command({"ticket": id, "call": call})
+
+    result = guard_tool(task, ticket_read).invoke(
+        {"type": "tool_call", "id": "call-11", "name": "ticket_read", "args": {"id": "42"}}
+    )
+    assert isinstance(result, Command) and result.update == {"ticket": "42", "call": "call-11"}
+
+    class Loose(BaseModel):
+        model_config = ConfigDict(extra="allow")
+        id: str
+
+    @tool(args_schema=Loose)
+    def loose(id: str, **extra: str) -> str:
+        """Takes extra fields."""
+        return id
+
+    with pytest.raises(ValueError, match="extra fields"):
+        config_entry(loose, resource="ticket:{id}")

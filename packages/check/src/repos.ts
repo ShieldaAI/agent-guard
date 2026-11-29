@@ -198,5 +198,7 @@ export function formatReposMarkdown(repos: readonly RepoResult[], escape: (text:
         out.push(`| ${rule.ruleId} | ${rule.repositories} | ${escape(RULES_BY_ID[rule.ruleId]?.title ?? '')} |`);
     }
   }
+  const errors = repos.flatMap(repo => repo.result.errors.map(error => `${repo.name}/${error.file}: ${error.message}`));
+  if (errors.length) out.push('', ...errors.map(error => `- Could not read ${escape(error)}`));
   return `${out.join('\n')}\n`;
 }

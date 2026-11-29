@@ -27,6 +27,17 @@ const CODE_QUALITY_SEVERITY: Readonly<Record<Severity, string>> = {
 function title(finding: Finding): string {
   return RULES_BY_ID[finding.ruleId]?.title ?? finding.origin?.title ?? finding.ruleId;
 }
+/** Escapes `[`, `]`, `!`, `<` and `>`: enough that repository text cannot form a link, an image or HTML. */
+function escapeLinks(text: string): string {
+  return text.replace(/[\\[\]!<>]/g, char => `\\${char}`);
+}
+/** Markdown escaping plus GitLab's references (`@user`, `#1`, `!1`, `&1`, `$1`, `%1`, `~label`). */
+export function escapeGitlab(text: string): string {
+  return escapeMd(text).replace(
+    /(^|[^\\])([@#&$%~])(?=[\w"'])/g,
+    (_whole, before: string, char: string) => `${before}\\${char}`,
+  );
+}
 function line(finding: Finding): number {
   return Math.max(1, finding.location.line);
 }
@@ -40,8 +51,9 @@ export function formatGitlabCodeQuality(findings: readonly Finding[]): string {
   const issues = findings.map(finding => ({
     type: 'issue',
     check_name: finding.ruleId,
-    // Messages quote repository files, and GitLab renders Markdown: links and images stay text.
-    description: escapeMd(
+    // Messages quote repository files. Only what could make a link, an image or HTML is
+    // escaped, so a plain-text view shows few backslashes.
+    description: escapeLinks(
       `${finding.ruleId} ${title(finding)}: ${finding.message}${finding.fix ? ` Fix: ${finding.fix}` : ''}`,
     ),
     categories: ['Security'],
@@ -97,10 +109,10 @@ export function formatGitlabSast(
       const rule = RULES_BY_ID[finding.ruleId];
       return {
         id: stableId(finding.fingerprint),
-        name: escapeMd(title(finding)).slice(0, 255),
-        description: escapeMd(finding.message),
+        name: escapeGitlab(title(finding)).slice(0, 255),
+        description: escapeGitlab(finding.message),
         severity: SAST_SEVERITY[finding.severity],
-        ...(finding.fix ? { solution: escapeMd(finding.fix) } : {}),
+        ...(finding.fix ? { solution: escapeGitlab(finding.fix) } : {}),
         identifiers: [
           {
             type: 'agent_guard_check_rule',

@@ -10,7 +10,7 @@ import type {
   ToolDefinition,
 } from '@shieldaai/agent-guard';
 import { GuardErrorCatalog, isGuardError } from '@shieldaai/agent-guard';
-import { modelMessage, outcomeFromError, waitingOutcome } from './outcomes.js';
+import { modelMessage, outcomeFromError } from './outcomes.js';
 
 /**
  * Codes a decision service throws to its host (the HTTP server turns them into error
@@ -205,6 +205,9 @@ type PendingEntry = {
 type Finished = { taskId: string; result: ReportResult; at: number };
 
 const ID = /^[A-Za-z0-9._:-]{1,128}$/;
+// Unlike the in-process queue, the same call made again collects an approval: the model is told so.
+const WAITING_MESSAGE =
+  'This action is waiting for approval from a person. Do not repeat the call now; tell the user it is pending review. Once a person has approved it, the same call with the same arguments will run.';
 const TOKEN = /^agd_[A-Za-z0-9_-]{43}$/;
 const MAX_FINISHED = 100_000;
 
@@ -228,7 +231,9 @@ function count(value: unknown, field: string, fallback?: number): number {
 }
 /** Refuses fields a request does not define, so a typo is an error rather than a silent default. */
 function only(value: object, allowed: readonly string[], at: string): void {
-  for (const key of Object.keys(value)) if (!allowed.includes(key)) invalid(`${at}/${key}`);
+  for (const key of Object.keys(value))
+    // The field's name only when it looks like one: a detail never repeats request data.
+    if (!allowed.includes(key)) invalid(/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(key) ? `${at}/${key}` : at);
 }
 /** JSON with object keys sorted, so two equal calls give the same text however their keys were ordered. */
 function canonical(value: unknown): string {
@@ -518,7 +523,15 @@ export class DecisionService {
     if (decision.decision !== 'deny') return decision;
     // The guard spends an approval only when the call starts. A denial that may pass later (too
     // many calls at once, a busy policy) keeps it for the next try; any other ends the action.
-    if (decision.retryable && entry.state === 'collected') {
+    // A full cost budget can be only cost other calls hold for now; that passes too.
+    let passing = decision.retryable;
+    if (!passing && decision.code === 'COST_BUDGET_EXCEEDED')
+      try {
+        passing = this.#guard.snapshot(task.handle).reserved > 0;
+      } catch {
+        passing = false;
+      }
+    if (passing && entry.state === 'collected') {
       entry.state = 'approved';
       delete entry.closedAt;
     } else if (entry.state === 'collected') this.#close(entry, decision);
@@ -657,7 +670,7 @@ export class DecisionService {
       tool: entry.view.tool,
       actionId: entry.view.actionId,
       digest: entry.view.digest,
-      message: waitingOutcome(entry.view.tool, entry.view.actionId).message,
+      message: WAITING_MESSAGE,
     });
   }
 

@@ -131,9 +131,14 @@ const host = values.host ?? '127.0.0.1';
 
 let server: Awaited<ReturnType<typeof startDecisionServer>>;
 try {
-  server = await startDecisionServer({ service: loaded.service, adminToken, port, host });
+  server = await startDecisionServer({ ...loaded.server, service: loaded.service, adminToken, port, host });
 } catch (error) {
-  if (error instanceof DecisionError) fail(`--host must be an IP address or localhost.`);
+  if (error instanceof DecisionError)
+    fail(
+      error.detail === 'host'
+        ? '--host must be an IP address or localhost.'
+        : `${values.config}: invalid configuration at /server/${error.detail ?? ''} (out of range).`,
+    );
   const code = (error as NodeJS.ErrnoException).code;
   fail(code === 'EADDRINUSE' ? `port ${port} is already in use.` : `cannot listen: ${code ?? 'unknown error'}.`, 1);
 }

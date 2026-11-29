@@ -167,21 +167,20 @@ agent-guard-check --repos . --format json --output agents.json
 agent-guard-check --format backstage --catalog-component component:default/billing-api --output agents.catalog.yaml --fail-on none
 ```
 
-`--format backstage` writes one catalog entity per agent: `kind: Resource`, `spec.type:
-ai-agent`, with `spec.dependencyOf` set to the component. Tags say what the agent can do with
-no approval (`no-approval-sends-data-out`). Annotations under `agent-guard.shielda.ai/` hold
-the agent ID, the file that defines it, each capability, the finding counts and the runtime
-checks. The counts cover findings about the agent and findings in the file that defines it
-(such as a wildcard allow in its settings), not findings elsewhere in the repository. Register the file as a catalog location, or let CI write it next to
-`catalog-info.yaml`.
+`--format backstage` writes one catalog entity per agent: `kind: Resource`, `spec.type: ai-agent`,
+with `spec.dependencyOf` set to the component. Tags say what the agent can do with no approval
+(`no-approval-sends-data-out`). Annotations under `agent-guard.shielda.ai/` hold the agent ID, the
+file that defines it, each capability, the finding counts and the runtime checks. The counts cover
+findings about the agent and findings in the file that defines it (such as a wildcard allow in its
+settings), not findings elsewhere in the repository. Register the file as a catalog location, or
+let CI write it next to `catalog-info.yaml`.
 
 The owner comes from the agent's entry in `.agc-reviews.yaml`. A GitHub team (`@acme/payments`)
 becomes `group:default/payments`, a GitHub user (`@octocat`) becomes `user:default/octocat` (the
 names Backstage's GitHub organization import uses), and an entity reference is used as it is.
 Agents without a usable owner get `--catalog-owner` (default `unknown`), which takes the same
-forms. The component defaults
-to `component:default/<folder name>`. This is catalog data, not a Backstage plugin: Backstage
-shows it like any other resource.
+forms. The component defaults to `component:default/<folder name>`. This is catalog data, not a
+Backstage plugin: Backstage shows it like any other resource.
 
 ## Other agents: plugin, MCP server and skill
 
