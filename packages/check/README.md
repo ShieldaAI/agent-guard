@@ -125,9 +125,11 @@ version needs a version you reviewed; a code owner needs a name).
 
 ## How it compares
 
-Fully static and offline, a pull-request diff mode, SARIF, and several agents rather than one.
-It does not watch an agent at runtime or scan MCP tool descriptions over the network.
-[Comparison with Snyk agent-scan, AgentShield and MCP gateways](../../docs/comparison.md).
+It never starts an MCP server or sends your configuration anywhere, it compares a pull request
+with its base commit capability by capability, and it covers agents in GitHub workflows as well as
+on developer machines. It does not read live MCP tool descriptions (Snyk Agent Scan does) or block
+calls at runtime (MCP gateways do).
+[Comparison with Snyk Agent Scan, AgentShield and MCP gateways](../../docs/comparison.md).
 
 ## Maturity
 
