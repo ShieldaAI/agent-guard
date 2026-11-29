@@ -319,3 +319,46 @@ def test_a_repeated_call_id_returns_the_first_answer(task: TaskClient) -> None:
         task.decide("ticket_read", {"id": "43"}, call_id="call-1")
     assert reused.value.code == "REQUEST_INVALID" and reused.value.detail == "callId"
     task.report(first.action_id, "succeeded")
+
+
+class _SlowFirst(http.server.BaseHTTPRequestHandler):
+    """Answers the first request too late for the client, the second at once; records bodies."""
+
+    bodies: list = []
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        type(self).bodies.append(body)
+        if len(type(self).bodies) == 1:
+            time.sleep(1.5)
+        answer = json.dumps(
+            {"decision": "deny", "tool": "t", "code": "GRANT_DENIED", "message": "m", "retryable": False}
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        try:
+            self.wfile.write(answer)
+        except OSError:
+            pass
+
+    def log_message(self, *args: Any) -> None:
+        pass
+
+
+def test_a_lost_answer_is_asked_again_with_the_same_call_id() -> None:
+    _SlowFirst.bodies = []
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SlowFirst)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        client = TaskClient(f"http://127.0.0.1:{server.server_port}", "agd_x", timeout=1)
+        decision = client.decide("t", {"x": 1}, call_id="c-77")
+        assert isinstance(decision, Deny)
+        assert [body["callId"] for body in _SlowFirst.bodies] == ["c-77", "c-77"]
+        _SlowFirst.bodies = []
+        with pytest.raises(ServiceError) as caught:
+            client.decide("t", {"x": 1})
+        assert caught.value.code == "TIMEOUT", "without a call ID nothing is repeated"
+        assert len(_SlowFirst.bodies) == 1
+    finally:
+        server.shutdown()

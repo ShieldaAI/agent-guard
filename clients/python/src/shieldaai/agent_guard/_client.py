@@ -482,7 +482,13 @@ class TaskClient:
         body: Dict[str, Any] = {"actionId": action_id, "outcome": outcome}
         if actual_cost is not None:
             body["actualCost"] = actual_cost
-        return _report(self._http.post("/v1/report", body))
+        try:
+            return _report(self._http.post("/v1/report", body))
+        except ServiceError as error:
+            # A repeated report returns the first result, so one more try is always safe.
+            if error.code not in ("TIMEOUT", "CONNECTION_FAILED"):
+                raise
+            return _report(self._http.post("/v1/report", body))
 
     def status(self) -> Dict[str, Any]:
         """This task's counters, budget and revocation state."""

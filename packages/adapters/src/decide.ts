@@ -210,6 +210,8 @@ const WAITING_MESSAGE =
   'This action is waiting for approval from a person. Do not repeat the call now; tell the user it is pending review. Once a person has approved it, the same call with the same arguments will run.';
 const TOKEN = /^agd_[A-Za-z0-9_-]{43}$/;
 const MAX_FINISHED = 100_000;
+/** callIds one task may have on record at once (each kept for leaseMs). */
+const MAX_CALLS_PER_TASK = 1_000;
 
 function bounded(value: unknown, fallback: number, min: number, max: number, name: string): number {
   if (value === undefined) return fallback;
@@ -317,7 +319,11 @@ export class DecisionService {
   readonly #finished = new Map<string, Finished>();
   readonly #pending = new Map<string, PendingEntry>();
   /** Answers by task and `callId`, oldest first, kept for `leaseMs`. */
-  readonly #calls = new Map<string, { asked: string; answer: Promise<Decision>; at: number }>();
+  readonly #calls = new Map<
+    string,
+    { asked: string; answer: Promise<Decision>; at: number; settled?: Decision; task: TaskEntry }
+  >();
+  readonly #callsPerTask = new Map<TaskEntry, number>();
   #sweptAt = Number.NEGATIVE_INFINITY;
 
   constructor(options: DecisionServiceOptions) {
@@ -466,19 +472,69 @@ export class DecisionService {
     if (request === null || typeof request !== 'object') invalid('request');
     if (request.callId === undefined) return this.#decide(task, request);
     if (typeof request.callId !== 'string' || !ID.test(request.callId)) invalid('callId');
-    const slot = `${task.id}\u0000${request.callId}`;
-    const asked = canonical([request.tool, request.args ?? {}]);
+    // Keyed by the task entry's token digest, so a later task with the same ID shares nothing.
+    const slot = `${task.tokenHash.toString('hex')}:${request.callId}`;
+    // Only a digest of the request is kept: 32 bytes, whatever the arguments weigh.
+    let asked: string;
+    try {
+      asked = createHash('sha256')
+        .update(canonical([request.tool, request.args ?? {}]))
+        .digest('hex');
+    } catch {
+      invalid('args'); // nested too deep to read
+    }
     const earlier = this.#calls.get(slot);
     if (earlier) {
       if (earlier.asked !== asked) invalid('callId');
-      return earlier.answer;
+      // Still being decided: the same answer, once.
+      if (earlier.settled === undefined) return earlier.answer;
+      const first = earlier.settled;
+      // An allowed call: the same answer while it runs. Once it ended, it is never handed out again.
+      if (first.decision === 'allow') {
+        let revoked = false;
+        try {
+          revoked = this.#guard.snapshot(task.handle).revoked;
+        } catch {
+          revoked = true;
+        }
+        if (revoked) return deny(first.tool, 'TASK_REVOKED', first.actionId);
+        return this.#leases.has(first.actionId) ? first : deny(first.tool, 'ACTION_USED', first.actionId);
+      }
+      // A final denial stays final. Anything that can change (a pending approval, a denial that
+      // may pass) is decided again, which also collects an approval given since.
+      if (first.decision === 'deny' && !first.retryable) return first;
+    } else {
+      if (this.#calls.size >= MAX_FINISHED) this.#calls.delete(this.#calls.keys().next().value!);
+      const held = this.#callsPerTask.get(task) ?? 0;
+      if (held >= MAX_CALLS_PER_TASK) throw new DecisionError('TASK_LIMIT', 'callId');
+      this.#callsPerTask.set(task, held + 1);
     }
-    if (this.#calls.size >= MAX_FINISHED) this.#calls.delete(this.#calls.keys().next().value!);
-    const answer = this.#decide(task, request);
-    this.#calls.set(slot, { asked, answer, at: this.#clock() });
-    // A request that failed (not a decision) leaves no record, so it can be sent again.
-    answer.catch(() => this.#calls.delete(slot));
-    return answer;
+    const record: { asked: string; answer: Promise<Decision>; at: number; settled?: Decision; task: TaskEntry } = {
+      asked,
+      answer: this.#decide(task, request),
+      at: earlier?.at ?? this.#clock(),
+      task,
+    };
+    this.#calls.set(slot, record);
+    const forget = () => {
+      if (this.#calls.get(slot) !== record) return;
+      this.#calls.delete(slot);
+      this.#release(task);
+    };
+    record.answer.then(decision => {
+      record.settled = decision;
+      // Arguments that never passed the schema are not worth keeping: asking again decides again.
+      if (decision.decision === 'deny' && (decision.code === 'ARGUMENT_INVALID' || decision.code === 'INVALID_JSON'))
+        forget();
+      // A request that failed (not a decision) leaves no record, so it can be sent again.
+    }, forget);
+    return record.answer;
+  }
+
+  #release(task: TaskEntry): void {
+    const held = (this.#callsPerTask.get(task) ?? 1) - 1;
+    if (held > 0) this.#callsPerTask.set(task, held);
+    else this.#callsPerTask.delete(task);
   }
 
   async #decide(task: TaskEntry, request: { tool: string; args?: Json }): Promise<Decision> {
@@ -675,8 +731,10 @@ export class DecisionService {
       if (now - finished.at >= this.#leaseMs) this.#finished.delete(id);
       else break;
     for (const [slot, call] of this.#calls)
-      if (now - call.at >= this.#leaseMs) this.#calls.delete(slot);
-      else break;
+      if (now - call.at >= this.#leaseMs) {
+        this.#calls.delete(slot);
+        this.#release(call.task);
+      } else break;
     this.#prune();
   }
   #retire(entry: TaskEntry): void {
@@ -687,6 +745,8 @@ export class DecisionService {
     }
     this.#tasks.delete(entry.id);
     this.#byToken.delete(entry.tokenHash.toString('hex'));
+    for (const [slot, call] of [...this.#calls]) if (call.task === entry) this.#calls.delete(slot);
+    this.#callsPerTask.delete(entry);
     for (const pending of [...this.#pending.values()])
       if (pending.task === entry) {
         // Wakes anyone waiting on it before it is forgotten.

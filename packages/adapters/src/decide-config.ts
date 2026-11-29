@@ -202,6 +202,11 @@ function openObject(schema: unknown, pointer: string): string | undefined {
       continue;
     }
     if (key === 'additionalProperties' && value !== false && !constrained(value)) return here;
+    // A list must say what its items are, or it carries objects nobody checked.
+    if (key === 'type' && (value === 'array' || (Array.isArray(value) && value.includes('array')))) {
+      const items = (schema as { items?: unknown }).items;
+      if (!Array.isArray(items) && !constrained(items)) return `${pointer}/items`;
+    }
     // `properties` holds field names, not keywords: look inside each field's schema.
     const found = openObject(value, here);
     if (found !== undefined) return found;

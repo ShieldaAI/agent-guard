@@ -916,3 +916,79 @@ test('a repeated callId returns the first answer instead of starting a second ca
   const other = await service.decide(id, { tool: 'ticket_read', args: { id: '42' }, callId: 'c-2' });
   assert.notEqual(other.actionId, first.actionId, 'a new callId is a new call');
 });
+
+test('a repeated callId answers for the call as it is now', async () => {
+  const { service, id } = desk();
+  const ran = await service.decide(id, { tool: 'ticket_read', args: { id: '42' }, callId: 'r-1' });
+  await service.report(id, ran.actionId, { outcome: 'succeeded' });
+  const used = await service.decide(id, { tool: 'ticket_read', args: { id: '42' }, callId: 'r-1' });
+  assert.equal(used.code, 'ACTION_USED', 'a reported call is never handed out again');
+  assert.equal(used.actionId, ran.actionId);
+
+  const asked = await service.decide(id, { tool: 'ticket_close', args: { id: '42' }, callId: 'k-1' });
+  assert.equal(asked.decision, 'require_approval');
+  service.approve(asked.actionId, { approverId: 'lead-3' });
+  const collected = await service.decide(id, { tool: 'ticket_close', args: { id: '42' }, callId: 'k-1' });
+  assert.equal(collected.decision, 'allow', 'the approval given since is collected');
+  assert.equal(collected.actionId, asked.actionId);
+
+  const busy = await service.decide(id, { tool: 'ticket_read', args: { id: '42' }, callId: 'c-2' });
+  assert.equal(busy.code, 'CONCURRENCY_EXCEEDED');
+  await service.report(id, collected.actionId, { outcome: 'succeeded' });
+  const later = await service.decide(id, { tool: 'ticket_read', args: { id: '42' }, callId: 'c-2' });
+  assert.equal(later.decision, 'allow', 'a denial that could pass is decided again');
+
+  const final = await service.decide(id, { tool: 'ticket_read', args: { id: '7' }, callId: 'g-1' });
+  assert.equal((await service.decide(id, { tool: 'ticket_read', args: { id: '7' }, callId: 'g-1' })).code, final.code);
+});
+
+test('callId records: revoked tasks, refused arguments, reused task IDs and deep input', async () => {
+  const { service, id } = desk();
+  const ran = await service.decide(id, { tool: 'ticket_read', args: { id: '42' }, callId: 'v-1' });
+  service.revokeTask(id);
+  assert.equal(
+    (await service.decide(id, { tool: 'ticket_read', args: { id: '42' }, callId: 'v-1' })).code,
+    'TASK_REVOKED',
+    'a revoked task never gets its allow back',
+  );
+  assert.ok(ran.actionId);
+
+  const fresh = desk({ taskId: 'fresh' });
+  const bad = await fresh.service.decide(fresh.id, { tool: 'ticket_read', args: { id: 'x' }, callId: 'a-1' });
+  assert.equal(bad.code, 'ARGUMENT_INVALID');
+  const fixed = await fresh.service.decide(fresh.id, { tool: 'ticket_read', args: { id: '42' }, callId: 'a-1' });
+  assert.equal(fixed.decision, 'allow', 'refused arguments are not recorded, so the callId is free again');
+
+  const deep = [];
+  let node = deep;
+  for (let i = 0; i < 200_000; i++) node = node[0] = [];
+  await assert.rejects(fresh.service.decide(fresh.id, { tool: 'ticket_read', args: { id: deep }, callId: 'd-1' }), {
+    code: 'REQUEST_INVALID',
+  });
+
+  const value = config();
+  value.tools[0].inputSchema = { type: 'object', properties: { list: { type: 'array' } } };
+  assert.throws(() => load(value), { detail: '/tools/0/inputSchema/properties/list/items' });
+  value.tools[0].inputSchema.properties.list.items = { type: 'string' };
+  value.tools[0].resource = 'ticket:any';
+  assert.doesNotThrow(() => load(value));
+});
+
+test('a task created again with the same ID shares no callId answers with the old one', async () => {
+  const { service } = load(config());
+  const make = () =>
+    service.createTask({
+      id: 'same',
+      principalId: 'p',
+      tenantId: 'acme',
+      grants: [{ tool: 'ticket_read', resources: ['ticket:42'] }],
+      budget: { maxCalls: 2, ttlMs: 60_000 },
+    });
+  const first = make();
+  const old = await service.decide('same', { tool: 'ticket_read', args: { id: '42' }, callId: 'x-1' });
+  service.close();
+  make();
+  const now = await service.decide('same', { tool: 'ticket_read', args: { id: '42' }, callId: 'x-1' });
+  assert.notEqual(now.actionId, old.actionId);
+  assert.ok(first.token);
+});
