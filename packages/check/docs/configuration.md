@@ -10,11 +10,19 @@ npx @shieldaai/agent-guard-check --fix           # apply them, then report what 
 ```
 
 Fixes only remove authority or add limits: they set `defaultMode` back to `default`, move
-risky allow rules (network commands, interpreters, self-edits, destructive commands, the
-outbound leg of a trifecta) to `ask`, drop bypass flags from workflow steps, and add
-`timeout-minutes` and `--max-turns` to agent steps. Each edit is kept only if scanning again
-shows its finding gone and nothing as severe added. JSON files with comments and YAML block
-scalars are left for a person.
+risky allow rules (wildcards, network commands, interpreters, self-edits, destructive commands,
+the outbound leg of a trifecta, a grant no runtime check sees) to `ask`, replace
+`enableAllProjectMcpServers` with `enabledMcpjsonServers` listing the servers `.mcp.json` holds
+today (leaving out any in `disabledMcpjsonServers`), drop bypass flags from workflow steps, and
+add `timeout-minutes` and `--max-turns` to agent steps. The allow entry a finding points at is
+found from its line, or, in a settings file written on one line, from the entry the finding
+names. Each edit is kept only if scanning again shows its finding gone and nothing as severe
+added. Settings files with comments and YAML block scalars are left for a person.
+
+`--fix-dry-run` prints the diff on stdout (or one sentence when there is none). On stderr, every
+finding still there after the edits gets one line: `not fixed: <rule> <file>: <reason>` when an
+edit was tried and not kept, `needs you: <rule> <file>: <reason>` when there is no automatic fix
+(pinning a version needs one you reviewed, a code owner needs a name, a secret must be rotated).
 
 ## Policy as code
 

@@ -581,8 +581,16 @@ export class GitSource implements FileSource {
     const inside = spawnSync('git', ['-C', this.#root, 'rev-parse', '--is-inside-work-tree'], {
       env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' },
     });
-    if (inside.status !== 0)
-      throw new Error(`cannot compare with "${this.#ref}": ${this.#root} is not a git repository.`);
+    if (inside.status !== 0) {
+      // Say "not a git repository" only when git says so; otherwise pass git's reason on (an
+      // unknown repository extension, or "dubious ownership" in a CI container).
+      const why = (inside.stderr.toString('utf8').trim() || found.stderr.toString('utf8').trim()).split('\n')[0] ?? '';
+      throw new Error(
+        /not a git repository/i.test(why) || !why
+          ? `cannot compare with "${this.#ref}": ${this.#root} is not a git repository.`
+          : `cannot compare with "${this.#ref}": git could not read ${this.#root}: ${why.replace(/^fatal:\s*/, '')}`,
+      );
+    }
     const refs = spawnSync(
       'git',
       ['-C', this.#root, 'for-each-ref', '--count=200', '--format=%(refname:short)', 'refs/heads', 'refs/remotes'],

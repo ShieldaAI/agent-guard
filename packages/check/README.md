@@ -63,7 +63,9 @@ had do not fail the run, so existing debt does not block unrelated work.
 ```
 
 On a pull request (or in a merge queue) it compares with the base commit by itself, writes the
-report to the job summary and fails on new findings at or above `high`. Add `with: { comment: true,
+report to the job summary and fails on new findings at or above `high`. It also asks GitHub,
+read-only and with the workflow token, whether the branch requires code-owner review
+(`github-rules: false` turns that off). Add `with: { comment: true,
 sarif: true }` for one pull-request comment kept up to date and GitHub code scanning (they need
 `pull-requests: write` and `security-events: write`). For a security check, pin the action to a
 full commit SHA instead of `@v1`. The full workflow, every input and the code-owner check are in

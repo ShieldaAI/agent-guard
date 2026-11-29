@@ -73,7 +73,10 @@ test('--base: a new finding with no capability widened is the headline, not "no 
     ['AGC-PERM-001'],
   );
   const markdown = (await run(['.', '--base', 'trunk', '--format', 'markdown'], dir)).stdout;
-  assert.match(markdown, /1 new finding\(s\) \(1 critical\)/);
+  assert.match(
+    markdown,
+    /^### Agent Guard Check: This change adds 1 finding\(s\): 1 critical; no capability widened$/m,
+  );
 });
 
 test('--base: agent-wide findings keep their fingerprint when the quoted grant moves to another file', () => {
@@ -208,4 +211,54 @@ test('--help is short and --help-all has every option', async () => {
   const all = await run(['--help-all'], tmpdir());
   for (const option of ['--agent-map-url', '--github-repo', '--import-sarif', '--write-baseline', '--hook'])
     assert.ok(all.stdout.includes(option), option);
+});
+
+// Found by the 1.8.0 review.
+
+test('--fix reports only findings still there after every edit', async t => {
+  const dir = repo({
+    '.claude/settings.json': compact({
+      permissions: { allow: ['Bash(*)', 'WebFetch', 'Read(~/.ssh/**)', 'Bash(curl:*)'] },
+    }),
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const result = await run(['.', '--fix', '--fail-on', 'none'], dir);
+  const left = new Set([...result.stdout.matchAll(/ (AGC-[A-Z]+-\d+) /g)].map(match => match[1]));
+  for (const [, rule] of result.stderr.matchAll(/^(?:needs you|not fixed): (AGC-[A-Z]+-\d+) /gm))
+    assert.ok(left.has(rule), `${rule} is explained but no longer reported`);
+});
+
+test('--base passes on git’s own reason when git cannot read the repository', async t => {
+  const dir = repo({ 'README.md': 'x\n' });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'config', 'core.repositoryformatversion', '1');
+  git(dir, 'config', 'extensions.agcunknownextension', 'true');
+  const result = await run(['.', '--base', 'main'], dir);
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /git could not read .*extension/i);
+  assert.doesNotMatch(result.stderr, /is not a git repository/);
+});
+
+test('AGC-PERM-007 belongs to the agent of the folder its settings are in', () => {
+  const result = scanFiles({
+    '.claude/settings.json': settings({ allow: ['Bash(npm test:*)'] }),
+    'packages/x/.claude/settings.json': settings({}, { enableAllProjectMcpServers: true }),
+    'packages/x/.mcp.json': mcp({ github }),
+  });
+  const [finding] = findingsFor(result, 'AGC-PERM-007');
+  assert.equal(finding.agentId, 'claude-code:packages/x');
+});
+
+test('the AGC-PERM-007 fix leaves out rejected servers and reads .mcp.json with comments', async t => {
+  const dir = repo({
+    '.claude/settings.json': settings({}, { enableAllProjectMcpServers: true, disabledMcpjsonServers: ['evil'] }),
+    '.mcp.json': `{\n  // reviewed 2026-11\n  "mcpServers": {\n    "good": ${JSON.stringify(github)},\n    "evil": ${JSON.stringify(github)},\n  }\n}\n`,
+  });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const result = await run(['.', '--fix', '--fail-on', 'none'], dir);
+  assert.match(result.stderr, /fixed: AGC-PERM-007/);
+  const after = JSON.parse(readFileSync(join(dir, '.claude/settings.json'), 'utf8'));
+  assert.deepEqual(after.enabledMcpjsonServers, ['good']);
+  assert.deepEqual(after.disabledMcpjsonServers, ['evil']);
 });

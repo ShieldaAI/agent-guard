@@ -49,8 +49,10 @@ in the path of every tool call at runtime catch different things.
 ## What the others do that Agent Guard Check does not
 
 - **Snyk Agent Scan** connects to the configured MCP servers and analyses their live tool
-  descriptions and skills through its API: prompt injection, tool poisoning, tool shadowing and
-  toxic flows [¹](#snyk). Agent Guard Check never sees tool descriptions, so a server whose
+  descriptions and skills through its API. Its README describes it as scanning for prompt
+  injections, tool poisoning and toxic flows; from v0.6 it scores MCP servers for prompt injection,
+  untrusted content, private data and destructive capabilities, and skills for prompt injection,
+  suspicious downloads, malicious code and secrets [¹](#snyk). Agent Guard Check never sees tool descriptions, so a server whose
   descriptions are malicious looks the same to it as an honest one.
 - **AgentShield** scores a configuration from A to F, can execute hooks in a sandbox, run active
   prompt-injection tests and an LLM red-team analysis, and installs an optional runtime monitor
@@ -70,7 +72,8 @@ in the path of every tool call at runtime catch different things.
 ¹ [snyk/agent-scan README](https://github.com/snyk/agent-scan) (formerly Invariant Labs' MCP-Scan;
 Snyk [acquired Invariant Labs](https://labs.snyk.io/resources/snyk-labs-invariant-labs) in June
 2025). Installation with `uvx`, the consent prompt and `--dangerously-run-mcp-servers`, the Agent
-Scan API and `SNYK_TOKEN`, supported agents, `--json` and `--ci`, Apache-2.0.
+Scan API and `SNYK_TOKEN`, supported agents, the v0.6 risk list, `--json` and `--ci`. License: Apache-2.0, from
+its [LICENSE file](https://github.com/snyk/agent-scan/blob/main/LICENSE).
 
 ### AgentShield
 

@@ -1,7 +1,7 @@
 import type { Finding, ScanResult } from './types.js';
 import { SEVERITY_ORDER } from './types.js';
 import type { FileSource } from './source.js';
-import { isRecord } from './text.js';
+import { isRecord, parseJsonc } from './text.js';
 
 /**
  * Safe, local fixes. Each candidate edit is checked by scanning the edited files again: it is
@@ -114,6 +114,23 @@ function allowList(text: string): readonly unknown[] {
   }
 }
 
+/** The text inside each outermost pair of parentheses: "(Bash(*))" gives "Bash(*)". */
+function parenthesized(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = -1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '(') {
+      if (depth === 0) start = i + 1;
+      depth += 1;
+    } else if (text[i] === ')' && depth > 0) {
+      depth -= 1;
+      if (depth === 0) out.push(text.slice(start, i));
+    }
+  }
+  return out;
+}
+
 /**
  * The allow entry a finding points at: the only allow entry on its line, or, when the line holds
  * several (a settings file written on one line), the only allow entry the finding's message names.
@@ -128,10 +145,9 @@ function allowEntryFor(text: string, finding: Finding): string | undefined {
   if (listed.length === 1) return listed[0];
   const named = [
     ...new Set(
-      [
-        ...quoted(finding.message),
-        ...[...finding.message.matchAll(/\(([^()]+)\)/g)].flatMap(m => m[1]!.split(', ')),
-      ].filter(item => allow.includes(item) && (!onLine.length || onLine.includes(item))),
+      [...quoted(finding.message), ...parenthesized(finding.message).flatMap(group => group.split(', '))].filter(
+        item => allow.includes(item) && (!onLine.length || onLine.includes(item)),
+      ),
     ),
   ];
   return named.length === 1 ? named[0] : undefined;
@@ -145,7 +161,9 @@ function approveNamedServers(servers: readonly string[]): Candidate {
       editJson(text, data => {
         if (data['enableAllProjectMcpServers'] !== true) return false;
         const earlier = Array.isArray(data['enabledMcpjsonServers']) ? data['enabledMcpjsonServers'] : [];
-        const merged = [...new Set([...earlier, ...servers])];
+        // A server the user rejected stays rejected, and is not approved for the day the rejection goes.
+        const disabled = Array.isArray(data['disabledMcpjsonServers']) ? data['disabledMcpjsonServers'] : [];
+        const merged = [...new Set([...earlier, ...servers])].filter(name => !disabled.includes(name));
         // Rebuilt so the approved list takes the place of whichever of the two keys came first.
         const entries = Object.entries(data);
         for (const key of Object.keys(data)) delete data[key];
@@ -165,7 +183,8 @@ function projectServers(settingsPath: string, source: FileSource): string[] | un
   const text = source.read(`${dir}.mcp.json`);
   if (text === undefined) return [];
   try {
-    const data: unknown = JSON.parse(text);
+    // Only read, never rewritten: comments and trailing commas are fine here, as in the scan.
+    const data: unknown = parseJsonc(text);
     const servers = isRecord(data) ? data['mcpServers'] : undefined;
     return isRecord(servers) ? Object.keys(servers) : [];
   } catch {
@@ -304,7 +323,7 @@ function candidateFor(finding: Finding, text: string, source: FileSource): Choic
   if (settings && finding.ruleId === 'AGC-PERM-007') {
     const servers = projectServers(path, source);
     return servers === undefined
-      ? { manual: '.mcp.json is not strict JSON, so the fixer cannot list its servers' }
+      ? { manual: '.mcp.json could not be read, so the fixer cannot list its servers' }
       : approveNamedServers(servers);
   }
   if (settings && finding.ruleId === 'AGC-PERM-001') return NO_BYPASS;
@@ -397,7 +416,11 @@ export function planFixes(result: ScanResult, source: FileSource, rescan: (sourc
     after,
     fixed: fixed.get(path) ?? [],
   }));
-  return { edits, skipped, manual };
+  // A finding passed over early can be resolved by a later edit (moving Bash(*) to ask ends a
+  // trifecta): report only what is still there after every edit.
+  const left = new Set(baseline.findings.map(item => item.fingerprint));
+  const open = (item: { finding: Finding }) => left.has(item.finding.fingerprint);
+  return { edits, skipped: skipped.filter(open), manual: manual.filter(open) };
 }
 
 /** A unified diff of one edit, for review before writing. */

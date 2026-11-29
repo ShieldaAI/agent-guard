@@ -478,7 +478,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         io.stdout(
           diffs ||
             (open
-              ? `No safe automatic fix for these ${open} finding(s); why each needs a person is listed below.\n`
+              ? `No safe automatic fix for these ${open} finding(s); why each needs a person is on stderr.\n`
               : 'No safe fixes to apply.\n'),
         );
         explain();

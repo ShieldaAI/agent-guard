@@ -137,7 +137,6 @@ function authorityLines(agent: Agent): string[] {
   return lines;
 }
 
-/** Plain text for a terminal. */
 /** What an empty scan says: which files it looked for, so "no findings" is not read as "all clear". */
 export const NOTHING_FOUND: readonly string[] = [
   'No agent configuration found here. Looked for:',
@@ -173,6 +172,7 @@ export function diffHeadline(diff: ScanDiff): string[] {
   ];
 }
 
+/** Plain text for a terminal. */
 export function formatText(result: ScanResult, diff?: ScanDiff): string {
   const out: string[] = [];
   out.push(`${TOOL_NAME} ${TOOL_VERSION}: ${result.agents.length} agent(s), ${counts(result.findings)}`);
@@ -254,7 +254,7 @@ export function formatMarkdown(result: ScanResult, diff?: ScanDiff): string {
   const reviewNote = diff?.reviews.length ? `, ${diff.reviews.length} review record(s) changed` : '';
   const title = diff
     ? diff.widened.length || diff.added.length
-      ? `Agent authority changed: ${diff.widened.length} widened, ${diff.added.length} new finding(s)${diff.added.length ? ` (${counts(diff.added)})` : ''}${reviewNote}`
+      ? `${diffHeadline(diff)[0]!.replace(/\.$/, '')}; ${diff.widened.length ? `${diff.widened.length} capability level(s) widened` : 'no capability widened'}${reviewNote}`
       : `No agent gained authority in this change${reviewNote}`
     : `${result.agents.length} agent(s), ${counts(result.findings)}`;
   out.push(`### Agent Guard Check: ${title}`);

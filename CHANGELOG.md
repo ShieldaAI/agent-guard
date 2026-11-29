@@ -8,12 +8,13 @@
   every server in the project `.mcp.json` without a prompt. Committed to project settings it
   applies once a developer trusts the folder, so a server that a later change adds to `.mcp.json`
   starts on their machine without asking. `--fix` replaces it with `enabledMcpjsonServers` listing
-  the servers `.mcp.json` holds today.
+  the servers `.mcp.json` holds today, leaving out any in `disabledMcpjsonServers`.
 - `--base`: the headline counts new findings. A change that adds `defaultMode: bypassPermissions`
   next to an existing `Bash(*)` widens no capability level, but it adds a critical finding; the
   report used to open with "No agent gained authority in this change" above it. It now opens with
   "This change adds 1 finding(s): 1 critical." The MCP tool `check_agent_config_change` and the
-  Markdown title say the same.
+  Markdown title (the Action's pull-request comment) say the same, for example "This change adds
+  1 finding(s): 1 critical; no capability widened".
 - Fix: AGC-TRI-001, AGC-TRI-002 and AGC-COV-001 are about an agent as a whole, but their
   fingerprint included the file of the grant they quote. A change that only made a different grant
   the quoted one (a `Bash(*)` rule in settings instead of an MCP server in `.mcp.json`) showed the
@@ -21,11 +22,12 @@
   of these three rules needs `--write-baseline` once.
 - `--base` with a ref that does not exist stops with `"main" is not a branch, tag or commit in
   this repository. Branches here: …` and a hint to fetch the base in CI, instead of git's
-  `ls-tree` error. Outside a git repository it says so.
+  `ls-tree` error. Outside a git repository it says so; when git cannot read the repository for
+  another reason (an unknown extension, "dubious ownership" in a container) it passes git's reason on.
 - A scan that finds no agent configuration lists the files it looked for.
 - `--fix` finds the allow entry a finding points at even when the settings file is written on
   one line (it used to fix nothing there), and moves the grant behind AGC-COV-001 to `ask`. Every
-  finding it does not fix gets a `needs you:` line saying why (pinning needs a version you
+  finding still there after the edits gets a `needs you:` line saying why (pinning needs a version you
   reviewed, a code owner needs a name, and so on), and `--fix-dry-run` no longer answers "No safe
   fixes to apply" without a reason.
 - The capability table shows `mcp__github` and `mcp__github__*` once: both grant the whole server.

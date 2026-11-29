@@ -5,7 +5,7 @@ Two tools for limiting what AI agents can do, open source under Apache-2.0 (vers
 - **[Agent Guard Check](#agent-guard-check)** reads the agent configuration in a repository
   (Claude Code, Codex, Gemini CLI, Copilot, Cursor, MCP servers, agent workflows) and shows what
   each agent can do. On a pull request it reports what the change made worse. One command, no
-  account, no network. **Start here.**
+  account, and the scan itself makes no network calls. **Start here.**
 - **The guard** is a TypeScript library that decides which tool calls an agent is allowed to
   make. Your application registers each tool, gives every task access to specific resources, and
   sends the agent's calls through one guard. A call outside what the task was given never runs.

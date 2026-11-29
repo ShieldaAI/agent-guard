@@ -270,7 +270,10 @@ export const PERMISSIONS_RULES: readonly Rule[] = [
             : `enableAllProjectMcpServers: true approves every server in .mcp.json without a prompt, including servers a later change adds.`,
           location: at,
           subject: 'enableAllProjectMcpServers',
-          agent: project.agents.find(agent => agent.kind === 'claude-code'),
+          // The agent of the folder the settings belong to; your own settings apply to every one.
+          agent: user
+            ? project.agents.find(agent => agent.kind === 'claude-code')
+            : project.agents.find(agent => agent.id === `claude-code:${projectDir(file.path) || '.'}`),
           fix: 'Remove enableAllProjectMcpServers and list the servers you trust in enabledMcpjsonServers.',
         });
       }
