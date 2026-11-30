@@ -49,7 +49,8 @@ builds the Python client. Two publish jobs in the `release` environment then onl
 files and upload what each registry does not have yet: npm with provenance (core first; `latest`
 moves only forward, an older line gets a `v<major>.<minor>-latest` tag) and PyPI. Each registry
 accepts the job's GitHub OIDC token, so there is no stored token and no browser approval per
-package.
+package. It has not run end to end yet: watch the first run, and keep the manual commands
+below as the fallback.
 
 One-time setup by a maintainer:
 
