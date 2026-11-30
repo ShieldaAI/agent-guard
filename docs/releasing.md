@@ -59,13 +59,18 @@ One-time setup by a maintainer:
   maintainers can create `v*` tags.
 - **npm**: for each `@shieldaai` package, Settings → Trusted publisher → GitHub Actions, with
   organization `ShieldaAI`, repository `agent-guard`, workflow `publish.yml` and environment
-  `release`.
+  `release`. Or from the command line (npm 11.15 or later, signed in with 2FA; a 2FA-bypass token
+  is refused): `npm trust github @shieldaai/<package> --file publish.yml --repository
+  ShieldaAI/agent-guard --environment release --allow-publish`. At the first 2FA prompt, npm
+  offers to skip 2FA for five minutes, which covers the other packages.
 - **PyPI**: a pending trusted publisher for `shieldaai-agent-guard` with the same four values (it
   becomes a normal one after the first upload, which is also when the name is reserved).
 
 Until that is set up, publish with the commands below from a clean clone of the merged commit.
 A granular npm token with "Bypass two-factor authentication" ticked, kept in a temporary
-`NPM_CONFIG_USERCONFIG` file, stops npm asking for an approval per package. Never put a token on
+`NPM_CONFIG_USERCONFIG` file, stops npm asking for an approval per package. npm plans to take direct
+publishing away from such tokens (targeted for January 2027; they will only stage a publish that a
+maintainer approves), so treat this as a stopgap until trusted publishing works. Never put a token on
 the command line; the shell keeps it in its history.
 
 ## Commands
