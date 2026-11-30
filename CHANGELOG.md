@@ -39,6 +39,12 @@
   reports one table, or JSON, inventories or Markdown, with the rules seen in the most
   repositories. It exits 1 when any repository fails its own `fail_on`.
 
+### Documentation
+
+- New [docs/runtime-comparison.md](docs/runtime-comparison.md): the guard and the decision server
+  beside AgentCore Policy, Permit MCP Gateway, Cerbos, OPA, Docker and Kong MCP gateways,
+  NeMo Guardrails, LlamaFirewall and Entra Agent ID, from each project's own documentation.
+
 ### Repository
 
 - New workflow `publish.yml` publishes a release to npm (with provenance) and PyPI from its GitHub

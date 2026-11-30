@@ -390,6 +390,7 @@ the model says. An `approverId` records who approved; signing that person in is 
 | [API contract](docs/api-contract.md) and [error codes](docs/errors.md) | Exact signatures, rules and codes |
 | [Scenarios](docs/scenarios.md) | The thirteen hostile and ordinary test cases |
 | [How Agent Guard Check compares](docs/comparison.md) | Snyk Agent Scan, AgentShield, MCP gateways |
+| [How the runtime checks compare](docs/runtime-comparison.md) | AgentCore Policy, Permit, Cerbos, OPA, MCP gateways, guardrails |
 | [Changelog](CHANGELOG.md) and [release notes](docs/releases/1.9.0.md) | What changed |
 
 ## Maturity
