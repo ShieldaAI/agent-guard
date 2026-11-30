@@ -1,0 +1,147 @@
+name: Publish
+# Publishes a release to npm (the seven @shieldaai packages) and PyPI (shieldaai-agent-guard) with
+# trusted publishing: each registry accepts this repository's GitHub OIDC token for this workflow,
+# so there is no stored token and no browser approval per package, and npm records provenance.
+#
+# One-time setup, by a maintainer, before the first run:
+#   npm:  for each @shieldaai package, Settings -> Trusted publisher -> GitHub Actions,
+#         organization ShieldaAI, repository agent-guard, workflow publish.yml.
+#   PyPI: add a (pending) trusted publisher for shieldaai-agent-guard with the same three values.
+#
+# Runs on a published GitHub release whose tag is v<version> on main, or by hand for an existing
+# release: gh workflow run publish.yml -f version=1.9.0. Versions already on a registry are skipped,
+# so a rerun after a partial failure publishes only what is missing.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Released version to publish, such as 1.9.0 (its tag v<version> must exist)
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: publish
+  cancel-in-progress: false
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing and provenance
+    steps:
+      - name: Work out the version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-${RELEASE_TAG#v}}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::not an exact release version: '$version'" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/v${{ steps.version.outputs.version }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the tag is on main and matches the packages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main || { echo "::error::v$VERSION is not on main" >&2; exit 1; }
+          [ "$(jq -r .version package.json)" = "$VERSION" ] || { echo "::error::package.json is not at $VERSION" >&2; exit 1; }
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Check npm supports trusted publishing
+        run: |
+          set -euo pipefail
+          version=$(npm --version)
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$version" ||
+            { echo "::error::npm $version is too old for trusted publishing (11.5.1 or later)" >&2; exit 1; }
+
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Build and run the release preflight
+        run: |
+          set -euo pipefail
+          npm run build
+          node --input-type=module -e "import { validateRelease } from './scripts/release-preflight.mjs'; validateRelease(process.cwd());"
+
+      - name: Publish what npm does not have yet
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Core first, everything that depends on it after.
+          for workspace in core mcp scenarios adapters executor agent-map check; do
+            name=$(jq -r .name "packages/$workspace/package.json")
+            if [ "$(npm view "$name@$VERSION" version 2> /dev/null || true)" = "$VERSION" ]; then
+              echo "::notice::$name@$VERSION is already on npm"
+              continue
+            fi
+            npm publish --workspace "packages/$workspace" --access public --tag latest --provenance --ignore-scripts
+            echo "::notice::published $name@$VERSION"
+          done
+
+  pypi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # PyPI trusted publishing
+    steps:
+      - name: Work out the version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-${RELEASE_TAG#v}}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::not an exact release version: '$version'" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/v${{ steps.version.outputs.version }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the tag is on main
+        run: git merge-base --is-ancestor HEAD origin/main || { echo "::error::the tag is not on main" >&2; exit 1; }
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install uv==0.13.6
+
+      - name: Build and publish if PyPI does not have this version
+        working-directory: clients/python
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          code=$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/shieldaai-agent-guard/$version/json")
+          if [ "$code" = 200 ]; then
+            echo "::notice::shieldaai-agent-guard $version is already on PyPI"
+            exit 0
+          fi
+          uv build
+          uv run --isolated --no-project --with "./dist/shieldaai_agent_guard-$version-py3-none-any.whl" \
+            python -c "import shieldaai.agent_guard as m; assert m.__version__ == '$version'"
+          uv publish --trusted-publishing always
+          echo "::notice::published shieldaai-agent-guard $version"

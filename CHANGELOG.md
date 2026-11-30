@@ -41,6 +41,9 @@
 
 ### Repository
 
+- New workflow `publish.yml` publishes a release to npm (with provenance) and PyPI from its GitHub
+  release with trusted publishing: no stored token and no browser approval per package. It needs
+  a one-time trusted-publisher setup on npm and PyPI ([releasing](docs/releasing.md)).
 - New workflow `python-client.yml` tests the client on Python 3.10 and, with LangChain and
   CrewAI, on 3.13, against the decision server built from the same commit. Dependabot watches
   the client's test dependencies weekly.

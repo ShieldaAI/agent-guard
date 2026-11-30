@@ -39,6 +39,25 @@ shared runners pass and fail them on identical code. Run them by hand (`gh workf
 `gh workflow run cartography-pilot.yml -f full_benchmark=true`); the job summary shows the p95 ratio, skipped polls and
 reasons. They are never a required check.
 
+## Publishing from GitHub Actions (trusted publishing)
+
+From 1.9.0, `.github/workflows/publish.yml` publishes a release when its GitHub release is
+published (or by hand: `gh workflow run publish.yml -f version=<version>`). It checks that the tag
+is on main and matches the packages, builds, runs the release preflight, and publishes the seven
+npm packages (core first, each with provenance) and the Python client `shieldaai-agent-guard`,
+skipping versions a registry already has. Each registry accepts the workflow's GitHub OIDC token,
+so there is no stored token and no browser approval per package.
+
+One-time setup by a maintainer:
+
+- **npm**: for each `@shieldaai` package, Settings → Trusted publisher → GitHub Actions, with
+  organization `ShieldaAI`, repository `agent-guard` and workflow `publish.yml`.
+- **PyPI**: a pending trusted publisher for `shieldaai-agent-guard` with the same three values (it
+  becomes a normal one after the first upload).
+
+Until that is set up, publish the commands below by hand, with a granular npm token that has
+"Bypass two-factor authentication" ticked so npm does not ask for an approval per package.
+
 ## Commands
 
 ```sh
