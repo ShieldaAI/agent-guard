@@ -210,8 +210,10 @@ const WAITING_MESSAGE =
   'This action is waiting for approval from a person. Do not repeat the call now; tell the user it is pending review. Once a person has approved it, the same call with the same arguments will run.';
 const TOKEN = /^agd_[A-Za-z0-9_-]{43}$/;
 const MAX_FINISHED = 100_000;
-/** callIds one task may have on record at once (each kept for leaseMs). */
-const MAX_CALLS_PER_TASK = 1_000;
+/** callIds one task may have on record at once. */
+const MAX_CALLS_PER_TASK = 10_000;
+/** Longest a callId is remembered: a retry after a lost answer comes within seconds. */
+const MAX_CALL_RECORD_MS = 300_000;
 
 function bounded(value: unknown, fallback: number, min: number, max: number, name: string): number {
   if (value === undefined) return fallback;
@@ -504,7 +506,12 @@ export class DecisionService {
       // may pass) is decided again, which also collects an approval given since.
       if (first.decision === 'deny' && !first.retryable) return first;
     } else {
-      if (this.#calls.size >= MAX_FINISHED) this.#calls.delete(this.#calls.keys().next().value!);
+      if (this.#calls.size >= MAX_FINISHED) {
+        // The oldest record goes, and its task's count with it.
+        const [oldest, evicted] = this.#calls.entries().next().value!;
+        this.#calls.delete(oldest);
+        this.#release(evicted.task);
+      }
       const held = this.#callsPerTask.get(task) ?? 0;
       if (held >= MAX_CALLS_PER_TASK) throw new DecisionError('TASK_LIMIT', 'callId');
       this.#callsPerTask.set(task, held + 1);
@@ -731,7 +738,7 @@ export class DecisionService {
       if (now - finished.at >= this.#leaseMs) this.#finished.delete(id);
       else break;
     for (const [slot, call] of this.#calls)
-      if (now - call.at >= this.#leaseMs) {
+      if (now - call.at >= Math.min(this.#leaseMs, MAX_CALL_RECORD_MS)) {
         this.#calls.delete(slot);
         this.#release(call.task);
       } else break;

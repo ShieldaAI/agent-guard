@@ -196,6 +196,8 @@ function openObject(schema: unknown, pointer: string): string | undefined {
       typeof value === 'object'
     ) {
       for (const [name, field] of Object.entries(value)) {
+        // A field must say what it holds: `{}` would carry objects nobody checked.
+        if (key !== '$defs' && !constrained(field)) return `${here}/${escape(name)}`;
         const found = openObject(field, `${here}/${escape(name)}`);
         if (found !== undefined) return found;
       }
@@ -216,12 +218,14 @@ function openObject(schema: unknown, pointer: string): string | undefined {
 
 /** A schema that says what its values are: a `type`, an `enum` or a `const`. */
 function constrained(schema: unknown): boolean {
-  return (
-    schema !== null &&
-    typeof schema === 'object' &&
-    !Array.isArray(schema) &&
-    ('type' in schema || 'enum' in schema || 'const' in schema)
-  );
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) return false;
+  if ('type' in schema || 'enum' in schema || 'const' in schema) return true;
+  // An anyOf, oneOf or allOf whose every branch says what it holds, as pydantic writes an optional field.
+  for (const key of ['anyOf', 'oneOf', 'allOf'] as const) {
+    const branches = (schema as Record<string, unknown>)[key];
+    if (Array.isArray(branches) && branches.length > 0 && branches.every(constrained)) return true;
+  }
+  return false;
 }
 
 /** The placeholders in a template; throws on a malformed one. */

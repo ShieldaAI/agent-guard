@@ -87,9 +87,10 @@ Each tool is checked as a [guard tool](../packages/core/README.md) would be:
   schema does not list are refused (`SCHEMA_ADDITIONAL_PROPERTIES`): the caller runs the tool
   with these arguments, so none may skip the checks. At the top level `additionalProperties`
   must be absent or `false`; deeper down it must be `false` or say what the values are (a
-  `type`, an `enum` or a `const`, as in `{ "type": "string" }`; a combination such as `anyOf` alone
-  is not enough). An array must say what its items are in the same way. Anything else is refused
-  when the server starts.
+  `type`, an `enum` or a `const`, as in `{ "type": "string" }`). Every field and every array's
+  items must say what they hold in the same way; an `anyOf`, `oneOf` or `allOf` counts when each
+  branch does (as pydantic writes an optional field). Anything else, such as a field with the
+  empty schema `{}`, is refused when the server starts.
 - **`resource`**: what the call touches, built from the arguments: `ticket:{id}` with `id: "42"`
   is `ticket:42`. A task may only call a tool on the resources it was granted. A placeholder
   names a string or integer argument, and its top-level field must be required. With two or
@@ -194,8 +195,9 @@ Reusing a `callId` for another tool or other arguments is refused (`REQUEST_INVA
 answers for the call as it is now: the same `allow` while the call runs, `ACTION_USED` once it was
 reported, the same final `deny`; a pending approval or a denial that may pass (`retryable`) is
 decided again, so it collects an approval given since. Once the task is revoked, a repeated
-`allow` answers `TASK_REVOKED`. One task may have 1,000 `callId`s on record at a time
-(`TASK_LIMIT` past that); a request refused for its arguments is not recorded.
+`allow` answers `TASK_REVOKED`. A `callId` is remembered for `leaseMs` or five minutes,
+whichever is shorter; repeated after that, it is a new call. One task may have 10,000 on record
+at a time (`TASK_LIMIT` past that), and a request refused for its arguments is not recorded.
 
 ```json
 { "decision": "allow", "tool": "ticket_read", "actionId": "…", "digest": "sha256:…",

@@ -825,7 +825,7 @@ test('a schema that accepts extra fields is refused at load, at any depth', () =
   assert.throws(() => load(value), { detail: '/tools/0/inputSchema/properties/meta/additionalProperties' });
   value.tools[0].inputSchema.properties.meta.additionalProperties = { type: 'string' };
   assert.doesNotThrow(() => load(value), 'a typed map is a declared shape');
-  for (const loose of [{ description: 'x' }, { not: { type: 'null' } }, { anyOf: [{ type: 'string' }] }]) {
+  for (const loose of [{ description: 'x' }, { not: { type: 'null' } }, { anyOf: [{ type: 'string' }, {}] }]) {
     value.tools[0].inputSchema.properties.meta.additionalProperties = loose;
     assert.throws(() => load(value), { detail: '/tools/0/inputSchema/properties/meta/additionalProperties' });
   }
@@ -839,7 +839,7 @@ test('a schema that accepts extra fields is refused at load, at any depth', () =
     );
   }
   delete value.tools[0].inputSchema.additionalProperties;
-  value.tools[0].inputSchema.properties = { id: { type: 'string' }, additionalProperties: {} };
+  value.tools[0].inputSchema.properties = { id: { type: 'string' }, additionalProperties: { type: 'string' } };
   assert.doesNotThrow(() => load(value), 'a field may be called additionalProperties');
 });
 
@@ -991,4 +991,27 @@ test('a task created again with the same ID shares no callId answers with the ol
   const now = await service.decide('same', { tool: 'ticket_read', args: { id: '42' }, callId: 'x-1' });
   assert.notEqual(now.actionId, old.actionId);
   assert.ok(first.token);
+});
+
+test('every field says what it holds, and a long lease does not cap a task at a few thousand calls', async () => {
+  const value = config();
+  value.tools[0].inputSchema = { type: 'object', properties: { id: { type: 'string' }, data: {} }, required: ['id'] };
+  assert.throws(() => load(value), { detail: '/tools/0/inputSchema/properties/data' });
+  value.tools[0].inputSchema.properties.data = { anyOf: [{ type: 'string' }, { type: 'null' }] };
+  assert.doesNotThrow(() => load(value), 'an optional field as pydantic writes it');
+
+  let now = 1_000_000;
+  const { service } = load(config({ service: { leaseMs: 3_600_000 } }), { clock: () => now });
+  const { taskId } = service.createTask({
+    principalId: 'p',
+    tenantId: 'acme',
+    grants: [{ tool: 'ticket_read', resources: ['ticket:42'] }],
+    budget: { maxCalls: 30_000, ttlMs: 7_200_000 },
+  });
+  for (let i = 0; i < 12_000; i++) {
+    const allowed = await service.decide(taskId, { tool: 'ticket_read', args: { id: '42' }, callId: `c-${i}` });
+    assert.equal(allowed.decision, 'allow', `call ${i}`);
+    await service.report(taskId, allowed.actionId, { outcome: 'succeeded' });
+    now += 50; // 12,000 calls over ten minutes
+  }
 });
