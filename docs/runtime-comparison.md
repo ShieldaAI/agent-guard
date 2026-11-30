@@ -24,12 +24,12 @@ These tools answer different questions, and several work well together:
 | --- | --- | --- | --- | --- | --- | --- |
 | Kind | Library and self-hosted decision server | Policy for AgentCore Gateway (managed AWS service) [¹](#amazon-bedrock-agentcore) | Hosted or self-hosted MCP gateway [²](#permit-mcp-gateway) | Policy decision point [³](#cerbos) | Policy engine [⁴](#open-policy-agent) | Local MCP proxy [⁵](#docker-mcp-gateway) |
 | Who runs the tool | The guard (library), or the caller after `allow` (decision server) | The gateway, inline [¹](#amazon-bedrock-agentcore) | The gateway, inline [²](#permit-mcp-gateway) | The caller [³](#cerbos) | The caller (the agent harness) [⁴](#open-policy-agent) | The gateway, inline [⁵](#docker-mcp-gateway) |
-| Decision sees | Task, principal, tenant, tool, checked arguments, resource, recipient, task history | Principal, tool, arguments; earlier calls in the session [¹](#amazon-bedrock-agentcore) | Agent, approving person, tool, server, trust level [²](#permit-mcp-gateway) | Principal, action, resource attributes (arguments can be one) [³](#cerbos) | What the harness sends: tool calls and parameters [⁴](#open-policy-agent) | Per-tool enable/disable in profiles [⁵](#docker-mcp-gateway) |
-| State that changes later decisions | Yes: per task family (sensitive data read, outside content read, calls, cost, calls in flight) | Yes: temporal policies over earlier calls in a caller-named session, windows up to 24 hours [¹](#amazon-bedrock-agentcore) | Session identity checks; does not classify returned data [²](#permit-mcp-gateway) | No: stateless [³](#cerbos) | None described [⁴](#open-policy-agent) | Not stated |
+| Decision sees | Task, principal, tenant, tool, checked arguments, resource, recipient, and the task's state (calls, cost, calls in flight, sensitive and outside-content marks) | Principal, tool, arguments; earlier calls in the session [¹](#amazon-bedrock-agentcore) | Agent, approving person, tool, server, trust level [²](#permit-mcp-gateway) | Principal, action, resource attributes (arguments can be one) [³](#cerbos) | What the harness sends: tool calls and parameters [⁴](#open-policy-agent) | Per-tool enable/disable in profiles [⁵](#docker-mcp-gateway) |
+| State that changes later decisions | Yes: per [task family](glossary.md) (sensitive data read, outside content read, calls, cost, calls in flight) | Yes: temporal policies over earlier calls in a caller-named session, windows up to 24 hours [¹](#amazon-bedrock-agentcore) | Session identity checks; does not classify returned data [²](#permit-mcp-gateway) | No: stateless [³](#cerbos) | None described [⁴](#open-policy-agent) | Not stated |
 | Approval by a person | Bound to one exact call (digest of tool, arguments, resource), single use | A policy can require an earlier approval call with matching fields within a time window; single use not stated [¹](#amazon-bedrock-agentcore) | One request per held call, then it runs; Enterprise plans [²](#permit-mcp-gateway) | Through iProov, a single-use credential for one action [³](#cerbos) | Not stated | Not stated |
-| Budgets | Calls, cost and concurrency per task, with cost held for calls in flight | `count` and `sum` over a session; per-user rate limits [¹](#amazon-bedrock-agentcore) | Rate limits (HTTP 429) [²](#permit-mcp-gateway) | Not stated | Not stated | CPU and memory limits per container [⁵](#docker-mcp-gateway) |
-| Tool definitions pinned | Yes: a changed definition is refused until reviewed | Not stated (the policy schema is generated from the tools) [¹](#amazon-bedrock-agentcore) | Not stated | Not stated | Not stated | Images pinned by digest and signature [⁵](#docker-mcp-gateway) |
-| Detects prompt injection | No | Not stated | An LLM judge grades calls against intent [²](#permit-mcp-gateway) | No | No | Out of scope [⁵](#docker-mcp-gateway) |
+| Budgets | Calls, cost and concurrency per task your backend creates, with cost held for calls in flight | `count` and `sum` per caller-named session (a new session starts a new count); per-user rate limits [¹](#amazon-bedrock-agentcore) | Rate limits (HTTP 429) [²](#permit-mcp-gateway) | Not stated | Not stated | CPU and memory limits per container [⁵](#docker-mcp-gateway) |
+| Tool definitions pinned | With pins (`pinned` in `registerApprovedTools` and the server configuration), and always for MCP servers through `@shieldaai/agent-guard-mcp`: a changed definition is refused until reviewed | Not stated (the policy schema is generated from the tools) [¹](#amazon-bedrock-agentcore) | Not stated | Not stated | Not stated | Docker's own `mcp/` catalog images pinned by digest and signature [⁵](#docker-mcp-gateway) |
+| Detects prompt injection | No | Not stated | Not claimed: an optional LLM judge grades each call against the server's intent and, Permit says, can miss an injected call [²](#permit-mcp-gateway) | No | No | Out of scope [⁵](#docker-mcp-gateway) |
 | License | Apache-2.0 | Managed service; the Dogwood engine is Apache-2.0 [¹](#amazon-bedrock-agentcore) | Not stated | Apache-2.0 [³](#cerbos) | Apache-2.0 [⁴](#open-policy-agent) | MIT [⁵](#docker-mcp-gateway) |
 | Runs where | Anywhere Node.js 22 runs; no account | AWS regions that support it [¹](#amazon-bedrock-agentcore) | Hosted, or your own on Enterprise [²](#permit-mcp-gateway) | Your own, plus Cerbos Hub [³](#cerbos) | Your own [⁴](#open-policy-agent) | Your machine [⁵](#docker-mcp-gateway) |
 
@@ -42,16 +42,18 @@ These tools answer different questions, and several work well together:
   windows of up to 24 hours and a limit of 20 temporal policies per engine
   [¹](#amazon-bedrock-agentcore).
 - **Approvals bound to one exact call.** An approval is issued for the digest of one prepared call
-  (tool, normalized arguments, resource, task) and is spent when that call starts. Asking again
-  for the same call collects it; any other call needs its own.
+  (tool, normalized arguments, resource, task) and is spent when that call starts; any other call
+  needs its own. On the decision server, asking again for the same call collects it.
 - **The caller can run the tool.** The decision server answers `allow` with the checked arguments,
   holds the call's concurrency slot and maximum cost until the caller reports, and records a call
   never reported as failed with an unknown effect. That suits Python agents and existing gateways
   that already run tools. The managed gateways run the tool themselves; OPA and Cerbos return a
   decision but keep no record of what ran.
-- **Tool definitions pinned by fingerprint.** A tool whose name, description, schema or labels
-  changed is refused until someone approves the new definition, so a changed tool cannot reach a
-  model unreviewed.
+- **Tool definitions pinned by fingerprint.** In one process, a tool whose name, description,
+  schema or labels changed is refused until someone approves the new definition; MCP servers
+  behind `@shieldaai/agent-guard-mcp` work the same way. Tools registered at start-up are approved
+  as they are unless you give pins, so pin the fingerprints and a changed tool cannot reach a model
+  unreviewed.
 - **Self-hosted, open source, no account.** It runs in your process or next to it, with no cloud
   service. AgentCore Policy is an AWS managed service; Permit's own-hosted gateway needs an
   Enterprise plan [²](#permit-mcp-gateway).
@@ -61,14 +63,16 @@ These tools answer different questions, and several work well together:
 - **AgentCore Gateway and Policy** run as a managed AWS service with Cedar policies, identity from
   OAuth or IAM, per-user rate limits, and filtering of `tools/list` to tools a caller could be
   allowed. Enforcement is inline, so a caller cannot skip it [¹](#amazon-bedrock-agentcore). With
-  the decision server, the caller is trusted to honour the answer.
+  the decision server, the caller is trusted to honour the answer. AgentCore's temporal policies
+  can also match fields of earlier calls' results, such as an approval call that returned
+  `approved: true` [¹](#amazon-bedrock-agentcore); the decision server never sees results.
 - **Permit MCP Gateway** adds a consent flow with trust levels and expiry, an LLM judge that grades
   each call against the task's intent, and checks for agent identity drift [²](#permit-mcp-gateway).
 - **OPA and Cerbos** are general policy engines with their own languages, widely deployed for far
   more than agents [³](#cerbos) [⁴](#open-policy-agent). Agent Guard's policies are code or a fixed
   set of JSON options.
-- **Docker MCP Gateway** runs each MCP server in a container with resource limits, verifies image
-  signatures, blocks secrets in arguments and responses by default, and can restrict the network
+- **Docker MCP Gateway** runs each MCP server in a container with resource limits, verifies the
+  signatures of Docker's own `mcp/` catalog images, blocks secrets in arguments and responses by default, and can restrict the network
   [⁵](#docker-mcp-gateway). **Kong's AI MCP Proxy** adds per-tool ACLs for consumers and OAuth 2.1
   for MCP, in Kong's Enterprise offering [⁶](#kong-ai-mcp-proxy).
 - **NeMo Guardrails** validates tool calls against declared tools and their schemas, and checks
@@ -82,9 +86,10 @@ These tools answer different questions, and several work well together:
 
 ## Using them together
 
-- A gateway that runs tools (Docker's, Kong's, your own) can call the decision server before each
-  `tools/call` and report after it, adding task grants, approvals and budgets to its isolation and
-  routing.
+- A gateway you control can call the decision server before each `tools/call` and report after
+  it, adding task grants, approvals and budgets to its isolation and routing. With an off-the-shelf
+  gateway this needs a hook that calls an outside service before each call; the pages cited here
+  do not document one for Docker's or Kong's gateways (Kong would need a custom plugin).
 - A guardrail in front of the model (LlamaFirewall, NeMo Guardrails) catches injected content;
   Agent Guard limits what a call that gets through can reach.
 - On AWS, AgentCore Policy enforces inline at the gateway; Agent Guard fits where tools run outside
@@ -92,8 +97,9 @@ These tools answer different questions, and several work well together:
 
 ## Sources
 
-Read on 2026-11-30. Several pages were read through a summarising fetcher: exact wording is the
-source's, and every claim above is a paraphrase with its link.
+Read on 2026-11-30, and the claims about AgentCore, Permit, Cerbos, OPA, Docker, Kong and Entra
+were checked a second time against the pages themselves the same day. Every claim above is a
+paraphrase with its link.
 
 ### Amazon Bedrock AgentCore
 

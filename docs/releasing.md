@@ -42,21 +42,30 @@ reasons. They are never a required check.
 ## Publishing from GitHub Actions (trusted publishing)
 
 From 1.9.0, `.github/workflows/publish.yml` publishes a release when its GitHub release is
-published (or by hand: `gh workflow run publish.yml -f version=<version>`). It checks that the tag
-is on main and matches the packages, builds, runs the release preflight, and publishes the seven
-npm packages (core first, each with provenance) and the Python client `shieldaai-agent-guard`,
-skipping versions a registry already has. Each registry accepts the workflow's GitHub OIDC token,
-so there is no stored token and no browser approval per package.
+published, or by hand from the tag: `gh workflow run publish.yml --ref v<version> -f
+version=<version>`. A `build` job, which cannot get an OIDC token, checks that the tag is on main
+and matches the packages, builds, runs the release preflight, packs the seven npm packages and
+builds the Python client. Two publish jobs in the `release` environment then only download those
+files and upload what each registry does not have yet: npm with provenance (core first; `latest`
+moves only forward, an older line gets a `v<major>.<minor>-latest` tag) and PyPI. Each registry
+accepts the job's GitHub OIDC token, so there is no stored token and no browser approval per
+package.
 
 One-time setup by a maintainer:
 
+- **GitHub**: an environment named `release` whose deployment policy allows only tags matching
+  `v*` (add a required reviewer if you want one click per release), and a tag ruleset so only
+  maintainers can create `v*` tags.
 - **npm**: for each `@shieldaai` package, Settings → Trusted publisher → GitHub Actions, with
-  organization `ShieldaAI`, repository `agent-guard` and workflow `publish.yml`.
-- **PyPI**: a pending trusted publisher for `shieldaai-agent-guard` with the same three values (it
-  becomes a normal one after the first upload).
+  organization `ShieldaAI`, repository `agent-guard`, workflow `publish.yml` and environment
+  `release`.
+- **PyPI**: a pending trusted publisher for `shieldaai-agent-guard` with the same four values (it
+  becomes a normal one after the first upload, which is also when the name is reserved).
 
-Until that is set up, publish the commands below by hand, with a granular npm token that has
-"Bypass two-factor authentication" ticked so npm does not ask for an approval per package.
+Until that is set up, publish with the commands below from a clean clone of the merged commit.
+A granular npm token with "Bypass two-factor authentication" ticked, kept in a temporary
+`NPM_CONFIG_USERCONFIG` file, stops npm asking for an approval per package. Never put a token on
+the command line; the shell keeps it in its history.
 
 ## Commands
 
