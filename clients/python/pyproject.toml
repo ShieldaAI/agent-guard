@@ -28,7 +28,12 @@ Issues = "https://github.com/ShieldaAI/agent-guard/issues"
 
 [dependency-groups]
 dev = ["pytest>=8"]
-frameworks = ["langchain-core>=0.3", "crewai>=0.100"]
+# Test-only. Python 3.11+: current CrewAI, Pillow and filelock releases need it, and the 3.10
+# fork pulled Pillow 12.3.0 and filelock 4.1.0, which have unfixed advisories on 3.10.
+frameworks = [
+  "langchain-core>=0.3; python_version >= '3.11'",
+  "crewai>=0.100; python_version >= '3.11'",
+]
 
 [tool.uv.build-backend]
 module-name = "shieldaai.agent_guard"
