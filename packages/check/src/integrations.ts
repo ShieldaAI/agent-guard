@@ -157,32 +157,42 @@ export function ownerRef(owner: string): string | undefined {
   if (user) return isEntityRef(user[1]!) ? `user:default/${user[1]!.toLowerCase()}` : undefined;
   return isEntityRef(owner) ? owner : undefined;
 }
+/**
+ * `text` without the characters `keep` rejects at either end. A loop, because a pattern such as
+ * `[^a-z0-9]+$` retries from every position of a long run and takes quadratic time on names that
+ * come from the scanned repository.
+ */
+function trimEnds(text: string, keep: (char: string) => boolean): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && !keep(text[start]!)) start++;
+  while (end > start && !keep(text[end - 1]!)) end--;
+  return text.slice(start, end);
+}
+const letterOrDigit = (char: string): boolean => (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9');
+const notDash = (char: string): boolean => char !== '-';
+
 /** A Backstage entity name (at most 63 characters of `[A-Za-z0-9._-]`, letters or digits at both ends). */
 function entityName(...parts: string[]): string {
-  const slug = parts
-    .join('-')
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
-    .replace(/-{2,}/g, '-');
+  const slug = trimEnds(
+    parts
+      .join('-')
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-'),
+    letterOrDigit,
+  ).replace(/-{2,}/g, '-');
   return slug || 'agent';
 }
 function bounded(name: string, id: string): string {
   // Names must be unique in the catalog and short: a hash of the agent ID keeps both.
   const hash = createHash('sha256').update(id).digest('hex').slice(0, 8);
-  const head = name.slice(0, 63 - hash.length - 1).replace(/[^a-z0-9]+$/, '');
+  const head = trimEnds(name.slice(0, 63 - hash.length - 1), letterOrDigit);
   return `${head || 'agent'}-${hash}`;
 }
 /** A Backstage tag: lowercase letters, digits and `:+#`, in words joined by `-`, at most 63 characters. */
 function tag(text: string): string {
-  return (
-    text
-      .toLowerCase()
-      .replace(/[^a-z0-9:+#]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 63)
-      .replace(/-+$/, '') || 'agent'
-  );
+  const words = trimEnds(text.toLowerCase().replace(/[^a-z0-9:+#]+/g, '-'), notDash);
+  return trimEnds(words.slice(0, 63), notDash) || 'agent';
 }
 function plainText(text: string): string {
   // Catalog fields are shown in a web page: keep them to one line of ordinary text.

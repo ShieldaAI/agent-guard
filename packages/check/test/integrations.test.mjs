@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseAllDocuments } from 'yaml';
-import { ownerRef, isEntityRef, runCli } from '@shieldaai/agent-guard-check';
+import { formatBackstage, ownerRef, isEntityRef, runCli, scan } from '@shieldaai/agent-guard-check';
 
 const RISKY = JSON.stringify({ permissions: { allow: ['Bash(*)', 'WebFetch'], defaultMode: 'bypassPermissions' } });
 const GITHUB_MCP = JSON.stringify({
@@ -142,6 +142,23 @@ test('backstage: one valid Resource per agent, owned and linked to its component
   const workflow = entities.find(entity => entity !== claude);
   assert.equal(workflow.spec.owner, 'group:default/sre', 'no review record: the --catalog-owner');
   assert.deepEqual(JSON.parse(workflow.metadata.annotations['agent-guard.shielda.ai/findings']).critical >= 0, true);
+});
+
+test('backstage: a long agent name becomes an entity name in linear time', async t => {
+  // formatBackstage is public API: a caller can pass any name. 60,000 `_-` between two letters
+  // made `[^a-z0-9]+$` retry from every position of the run (CodeQL js/polynomial-redos), about 5 s;
+  // the loop that trims the ends takes milliseconds.
+  const dir = repo(t, { '.claude/settings.json': RISKY });
+  const result = scan({ root: dir });
+  assert.equal(result.agents.length, 1);
+  const name = `t${'_-'.repeat(30_000)}t`;
+  const started = Date.now();
+  const output = formatBackstage({ ...result, agents: [{ ...result.agents[0], name }] });
+  const took = Date.now() - started;
+  assert.ok(took < 1_000, `took ${took} ms`);
+  const [entity] = parseAllDocuments(output).map(doc => doc.toJS());
+  assert.match(entity.metadata.name, NAME);
+  assert.ok(entity.metadata.name.length <= 63);
 });
 
 test('backstage: options are checked, and owners only become refs when Backstage can use them', async t => {
