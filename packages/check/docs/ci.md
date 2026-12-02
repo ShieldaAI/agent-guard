@@ -1,6 +1,6 @@
 # Agent Guard Check in CI and in your editor
 
-Pull-request mode, the GitHub Action, pre-commit, the container, and the plugin, MCP server and skill for coding agents.
+Pull-request mode, the GitHub Action, GitLab CI, pre-commit, the container, scanning many repositories, the Backstage catalog, and the plugin, MCP server and skill for coding agents.
 
 ## Pull requests: report only what got worse
 
@@ -42,7 +42,7 @@ jobs:
 
 On pull requests the action compares with the base commit by itself, writes the Markdown
 report to the job summary, optionally uploads SARIF to code scanning and keeps one pull-request
-comment up to date. It runs an exact package version (input `version`, default `1.8.0`),
+comment up to date. It runs an exact package version (input `version`, default `1.9.0`),
 from a folder outside the checkout and with the public npm registry, so a `node_modules` or
 `.npmrc` committed in the pull request cannot replace the scanner.
 Inputs: `path`, `fail-on`, `base`, `baseline`, `agent-guard-files`, `sarif`, `comment`,
@@ -86,6 +86,36 @@ action does this by default with the workflow's own token (`github-rules: false`
 - If GitHub cannot be reached, or refuses the token, the scan warns on stderr and goes on without
   this rule.
 
+### GitLab CI
+
+```yaml
+agent-guard-check:
+  image: node:22
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  variables:
+    GIT_DEPTH: 0 # --base reads the merge base with git
+  script:
+    - npx -y @shieldaai/agent-guard-check@1.9.0 --format gitlab --output gl-code-quality-report.json --fail-on none
+    - if [ -n "$CI_MERGE_REQUEST_DIFF_BASE_SHA" ]; then npx -y @shieldaai/agent-guard-check@1.9.0 --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"; fi
+  artifacts:
+    when: always
+    reports:
+      codequality: gl-code-quality-report.json
+```
+
+The first command writes a [Code Quality report](https://docs.gitlab.com/ci/testing/code_quality/),
+which every GitLab tier shows in the merge request widget. GitLab compares it with the report
+from the target branch, so it always lists every finding, also with `--base`. The run on the
+default branch is there to produce that comparison report and never fails. The second command
+is the gate. In a merge request it compares with the merge base and fails only on findings the
+change added at or above `high`.
+
+On GitLab Ultimate, `--format gitlab-sast --output gl-sast-report.json` with `reports: sast:
+gl-sast-report.json` puts the findings in the security widget and the vulnerability report as
+well (security report schema 15.2.5). Each finding keeps its ID from one pipeline to the next.
+
 ### pre-commit
 
 ```yaml
@@ -106,6 +136,51 @@ docker run --rm --network none -v "$PWD:/repo:ro" agent-guard-check
 ```
 
 The image runs as an unprivileged user and needs no network.
+
+## Many repositories
+
+```sh
+agent-guard-check --repos ~/src/acme
+```
+
+`--repos` scans every git checkout directly inside a folder. Each one is scanned as on its own,
+with its own `.agc.yaml`. The text report has one row per repository with agents, then the
+rules that fire in the most repositories. `--format json` has every finding per repository,
+`--format inventory` has each repository's inventory and `--format markdown` is a table for
+an issue or a wiki page. The run exits 1 when any repository has a finding at or above its own
+`fail_on` (or `--fail-on`, when given), and 2 when a repository's `.agc.yaml` cannot be read,
+as a scan of that repository alone would. Links in the folder are not followed. Options that
+belong to one repository (`--base`, `--fix`, baselines, live evidence) are refused.
+
+To get the checkouts for a GitHub organization, a shallow clone is enough:
+
+```sh
+mkdir -p ~/src/acme && cd ~/src/acme
+gh repo list acme --limit 1000 --no-archived --json nameWithOwner --jq '.[].nameWithOwner' |
+  while read -r repo; do gh repo clone "$repo" -- --depth 1 --quiet; done
+agent-guard-check --repos . --format json --output agents.json
+```
+
+## Backstage catalog
+
+```sh
+agent-guard-check --format backstage --catalog-component component:default/billing-api --output agents.catalog.yaml --fail-on none
+```
+
+`--format backstage` writes one catalog entity per agent: `kind: Resource`, `spec.type: ai-agent`,
+with `spec.dependencyOf` set to the component. Tags say what the agent can do with no approval
+(`no-approval-sends-data-out`). Annotations under `agent-guard.shielda.ai/` hold the agent ID, the
+file that defines it, each capability, the finding counts and the runtime checks. The counts cover
+findings about the agent and findings in the file that defines it (such as a wildcard allow in its
+settings), not findings elsewhere in the repository. Register the file as a catalog location, or
+let CI write it next to `catalog-info.yaml`.
+
+The owner comes from the agent's entry in `.agc-reviews.yaml`. A GitHub team (`@acme/payments`)
+becomes `group:default/payments`, a GitHub user (`@octocat`) becomes `user:default/octocat` (the
+names Backstage's GitHub organization import uses), and an entity reference is used as it is.
+Agents without a usable owner get `--catalog-owner` (default `unknown`), which takes the same
+forms. The component defaults to `component:default/<folder name>`. This is catalog data, not a
+Backstage plugin: Backstage shows it like any other resource.
 
 ## Other agents: plugin, MCP server and skill
 
@@ -130,7 +205,7 @@ plugin when you check repositories you did not write.
   "mcpServers": {
     "agent-guard-check": {
       "command": "npx",
-      "args": ["-y", "-p", "@shieldaai/agent-guard-check@1.8.0", "agent-guard-check-mcp", "."]
+      "args": ["-y", "-p", "@shieldaai/agent-guard-check@1.9.0", "agent-guard-check-mcp", "."]
     }
   }
 }

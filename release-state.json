@@ -1,15 +1,16 @@
 {
   "schemaVersion": 1,
-  "version": "1.8.0",
+  "version": "1.9.0",
   "status": "approved",
   "blockers": [],
   "outOfScope": [
-    "The inventory observer is experimental in 1.8.0; running the observer-owning service on one logical CPU with 250 ms polling is not supported.",
-    "@shieldaai/agent-map is published at 1.8.0 as experimental and is outside the 1.x compatibility promise.",
+    "The inventory observer is experimental in 1.9.0; running the observer-owning service on one logical CPU with 250 ms polling is not supported.",
+    "@shieldaai/agent-map is published at 1.9.0 as experimental and is outside the 1.x compatibility promise.",
     "The adapters' ApprovalQueue and RateLimiter keep their state in memory in one process; a restart drops pending approvals (nothing runs) and resets rate counts.",
-    "@shieldaai/agent-guard-check reads configuration files and runs nothing, so a determined author can still hide an agent's reach from it; packages/check/docs/how-it-decides.md lists what it does not see."
+    "@shieldaai/agent-guard-check reads configuration files and runs nothing, so a determined author can still hide an agent's reach from it; packages/check/docs/how-it-decides.md lists what it does not see.",
+    "The decision server (agent-guard-decide, @shieldaai/agent-guard-adapters/decide) and the Python client shieldaai-agent-guard 0.1.0 are a preview: routes and fields may change in a minor release. The server keeps tasks in memory, so a restart ends every task, and it cannot stop a call its caller has already started."
   ],
   "evidence": [
-    "docs/releases/1.8.0.md"
+    "docs/releases/1.9.0.md"
   ]
 }

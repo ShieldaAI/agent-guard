@@ -1,7 +1,7 @@
 # Releasing the npm packages
 
 Seven ESM workspaces (core, MCP, scenarios, adapters, executor, Agent Map, Check) are versioned together under `@shieldaai`;
-the private viewer and Python Cartography are not published. Gates: [release notes](releases/1.8.0.md),
+the private viewer and Python Cartography are not published. Gates: [release notes](releases/1.9.0.md),
 root [release state](../release-state.json) (do not publish while blocked), [support and limits](support-and-limits.md).
 
 ## Checklist
@@ -39,6 +39,40 @@ shared runners pass and fail them on identical code. Run them by hand (`gh workf
 `gh workflow run cartography-pilot.yml -f full_benchmark=true`); the job summary shows the p95 ratio, skipped polls and
 reasons. They are never a required check.
 
+## Publishing from GitHub Actions (trusted publishing)
+
+From 1.9.0, `.github/workflows/publish.yml` publishes a release when its GitHub release is
+published, or by hand from the tag: `gh workflow run publish.yml --ref v<version> -f
+version=<version>`. A `build` job, which cannot get an OIDC token, checks that the tag is on main
+and matches the packages, builds, runs the release preflight, packs the seven npm packages and
+builds the Python client. Two publish jobs in the `release` environment then only download those
+files and upload what each registry does not have yet: npm with provenance (core first; `latest`
+moves only forward, an older line gets a `v<major>.<minor>-latest` tag) and PyPI. Each registry
+accepts the job's GitHub OIDC token, so there is no stored token and no browser approval per
+package. It has not run end to end yet: watch the first run, and keep the manual commands
+below as the fallback.
+
+One-time setup by a maintainer:
+
+- **GitHub**: an environment named `release` whose deployment policy allows only tags matching
+  `v*` (add a required reviewer if you want one click per release), and a tag ruleset so only
+  maintainers can create `v*` tags.
+- **npm**: for each `@shieldaai` package, Settings → Trusted publisher → GitHub Actions, with
+  organization `ShieldaAI`, repository `agent-guard`, workflow `publish.yml` and environment
+  `release`. Or from the command line (npm 11.15 or later, signed in with 2FA; a 2FA-bypass token
+  is refused): `npm trust github @shieldaai/<package> --file publish.yml --repository
+  ShieldaAI/agent-guard --environment release --allow-publish`. At the first 2FA prompt, npm
+  offers to skip 2FA for five minutes, which covers the other packages.
+- **PyPI**: a pending trusted publisher for `shieldaai-agent-guard` with the same four values (it
+  becomes a normal one after the first upload, which is also when the name is reserved).
+
+Until that is set up, publish with the commands below from a clean clone of the merged commit.
+A granular npm token with "Bypass two-factor authentication" ticked, kept in a temporary
+`NPM_CONFIG_USERCONFIG` file, stops npm asking for an approval per package. npm plans to take direct
+publishing away from such tokens (targeted for January 2027; they will only stage a publish that a
+maintainer approves), so treat this as a stopgap until trusted publishing works. Never put a token on
+the command line; the shell keeps it in its history.
+
 ## Commands
 
 ```sh
@@ -69,18 +103,18 @@ npm publish --workspace packages/check --access public --tag latest
 Wait for each with `npm view <package>@<version> version dist-tags --json`. Then verify and release (`RELEASE_COMMIT` = verified merged commit):
 
 ```sh
-mkdir -p artifacts/registry-1.8.0
+mkdir -p artifacts/registry-1.9.0
 for package in @shieldaai/agent-guard @shieldaai/agent-guard-mcp \
   @shieldaai/agent-guard-scenarios @shieldaai/agent-guard-adapters @shieldaai/agent-guard-executor \
   @shieldaai/agent-map @shieldaai/agent-guard-check; do
-  npm view "$package@1.8.0" version dist.integrity gitHead --json
+  npm view "$package@1.9.0" version dist.integrity gitHead --json
   npm view "$package" dist-tags --json
-  npm pack "$package@1.8.0" --ignore-scripts --pack-destination artifacts/registry-1.8.0
+  npm pack "$package@1.9.0" --ignore-scripts --pack-destination artifacts/registry-1.9.0
 done
-git tag -a v1.8.0 "$RELEASE_COMMIT" -m 'Agent Guard 1.8.0'
-git push origin refs/tags/v1.8.0
-gh release create v1.8.0 artifacts/registry-1.8.0/*-1.8.0.tgz --verify-tag --latest \
-  --title 'Agent Guard 1.8.0' --notes-file docs/releases/1.8.0.md
+git tag -a v1.9.0 "$RELEASE_COMMIT" -m 'Agent Guard 1.9.0'
+git push origin refs/tags/v1.9.0
+gh release create v1.9.0 artifacts/registry-1.9.0/*-1.9.0.tgz --verify-tag --latest \
+  --title 'Agent Guard 1.9.0' --notes-file docs/releases/1.9.0.md
 ```
 
 ## Rollback and partial publication

@@ -21,6 +21,7 @@ function as an argument, so this package never pins a framework version.
 | Any MCP client (Claude Code, Claude Desktop, Cursor, VS Code): serve guarded tools over MCP | `registerMcpServerTools`, `mcpServerTools` |
 | Zod, Valibot, ArkType (Standard Schema) | `standardSchemaParser` |
 | OpenTelemetry, JSON log shippers | `openTelemetryDecisionHook`, `jsonLinesDecisionLogger`, `DecisionStats` |
+| Python agents, MCP gateways, anything outside this process (preview) | `agent-guard-decide`, `DecisionService` from `@shieldaai/agent-guard-adapters/decide` |
 
 To put the tools of an existing MCP *server* behind the guard (the other direction), use
 [`@shieldaai/agent-guard-mcp`](https://www.npmjs.com/package/@shieldaai/agent-guard-mcp).
@@ -251,6 +252,34 @@ approver IDs only with `includeIdentifiers: true`. Decisions never include argum
 `createDispatcher` takes `{ guard, task }` for the core guard, `executorBackend(executor,
 taskId)` for the durable executor in the same process, or `executorClientBackend(client)` for
 an executor reached with a task token. Any object with `prepare` and `execute` works.
+
+## Decision API for tools that run elsewhere (preview)
+
+When the tools do not run in this process (a Python agent, an MCP gateway, another service),
+the guard can decide while the caller runs the tool. `agent-guard-decide` serves this over HTTP
+from a JSON configuration, and `DecisionService` does it in process:
+
+```sh
+export AGENT_GUARD_ADMIN_TOKEN="$(npx -y -p @shieldaai/agent-guard-adapters@1.9.0 agent-guard-decide --new-token)"
+npx -y -p @shieldaai/agent-guard-adapters@1.9.0 agent-guard-decide --config decide.json
+```
+
+```js
+import { loadDecisionConfig } from '@shieldaai/agent-guard-adapters/decide';
+
+const { service } = loadDecisionConfig(config);
+const { taskId } = service.createTask({ principalId, tenantId, grants, budget: { maxCalls: 20, ttlMs: 600_000 } });
+const decision = await service.decide(taskId, { tool: 'ticket_read', args: { id: '42' } });
+if (decision.decision === 'allow') {
+  // run the tool with decision.args, then:
+  await service.report(taskId, decision.actionId, { outcome: 'succeeded' });
+}
+```
+
+A call between `allow` and `report` holds a concurrency slot and its maximum cost, and a call
+never reported is recorded as failed when its lease ends. The routes, the configuration, the
+error codes and what the server cannot do are in [the decision API reference](https://github.com/ShieldaAI/agent-guard/blob/main/docs/decide-api.md).
+The Python client is [`shieldaai-agent-guard`](https://github.com/ShieldaAI/agent-guard/tree/main/clients/python).
 
 ## Limits
 

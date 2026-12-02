@@ -9,7 +9,7 @@ request it reports only what the change made worse. It reads files only: it neve
 code, never starts an MCP server and makes no network calls unless you ask for them.
 
 ```sh
-npx @shieldaai/agent-guard-check@1.8.0
+npx @shieldaai/agent-guard-check@1.9.0
 ```
 
 Node.js 22 or later. No account, no API key, no telemetry. Two runtime dependencies (`yaml`,
@@ -18,10 +18,10 @@ Node.js 22 or later. No account, no API key, no telemetry. Two runtime dependenc
 ## What a pull request looks like
 
 A pull request replaces one read-only GitHub tool with the whole GitHub server and adds `WebFetch`.
-`npx @shieldaai/agent-guard-check@1.8.0 --base main` prints:
+`npx @shieldaai/agent-guard-check@1.9.0 --base main` prints:
 
 ```text
-agent-guard-check 1.8.0: 1 agent(s), 1 critical, 2 medium, 1 low
+agent-guard-check 1.9.0: 1 agent(s), 1 critical, 2 medium, 1 low
 Evidence: repository files
 
 This change adds 3 finding(s): 1 critical, 2 medium.
@@ -105,8 +105,8 @@ when you configure them. Every rule, with an example that fires and one that doe
 ## Fixing
 
 ```sh
-npx @shieldaai/agent-guard-check@1.8.0 --fix-dry-run   # print the diff
-npx @shieldaai/agent-guard-check@1.8.0 --fix           # write it
+npx @shieldaai/agent-guard-check@1.9.0 --fix-dry-run   # print the diff
+npx @shieldaai/agent-guard-check@1.9.0 --fix           # write it
 ```
 
 Fixes only ever remove authority: a broad allow entry moves to `ask`, `bypassPermissions` becomes
@@ -119,11 +119,14 @@ version needs a version you reviewed; a code owner needs a name).
 
 | Where | How |
 | --- | --- |
+| GitLab CI | `--format gitlab` for the merge request widget, `--base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"` as the gate ([setup](docs/ci.md#gitlab-ci)) |
 | pre-commit | `id: agent-guard-check` from this repository ([setup](docs/ci.md#pre-commit)) |
 | Container | `docker run --rm --network none -v "$PWD:/repo:ro" …` ([build](docs/ci.md#container)) |
 | Claude Code, Codex, Antigravity | `/plugin marketplace add ShieldaAI/agent-guard`, then `/plugin install agent-guard-check@shielda` ([plugin](../../plugins/agent-guard-check)) |
 | Any MCP client | `agent-guard-check-mcp`, a read-only MCP server; `io.github.ShieldaAI/agent-guard-check` in the MCP Registry ([details](docs/ci.md#other-agents-plugin-mcp-server-and-skill)) |
 | Every Claude Code session | `--hook` as a SessionStart hook ([details](docs/what-it-reads.md#on-every-claude-code-session---hook)) |
+| Many repositories | `--repos <dir>`: one table for every checkout in a folder ([details](docs/ci.md#many-repositories)) |
+| Backstage | `--format backstage`: one catalog entity per agent, with what it can do ([details](docs/ci.md#backstage-catalog)) |
 
 ## How it compares
 
@@ -146,7 +149,7 @@ requests. It has no known production users yet: if it misreads your configuratio
 | Page | What is in it |
 | --- | --- |
 | [What it reads](docs/what-it-reads.md) | The capability table, levels of evidence, every file and setting it reads, `--include-user`, `--hook` |
-| [CI and editors](docs/ci.md) | `--base`, the GitHub Action and its inputs, code-owner review, pre-commit, the container, the plugin and MCP server |
+| [CI and editors](docs/ci.md) | `--base`, the GitHub Action and its inputs, code-owner review, GitLab CI, pre-commit, the container, `--repos`, the Backstage catalog, the plugin and MCP server |
 | [Configuration](docs/configuration.md) | Every option, `.agc.yaml`, baselines and suppressions, fixes, policy as code, review records |
 | [How it decides](docs/how-it-decides.md) | How each capability is judged, measured accuracy, what it does not do, the inventory format, security, the API |
 | [Rules](docs/rules.md) | Every rule with examples |

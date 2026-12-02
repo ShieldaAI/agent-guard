@@ -24,11 +24,12 @@ const ADAPTER_CODES: Readonly<Record<string, { meaning: string; cause: string }>
   },
   APPROVAL_REJECTED: {
     meaning: 'A person denied the action in the approval queue.',
-    cause: 'ApprovalQueue.reject() was called. Nothing ran.',
+    cause: 'A reviewer rejected it: ApprovalQueue.reject(), or /v1/admin/reject on the decision server. Nothing ran.',
   },
   APPROVAL_TIMEOUT: {
-    meaning: 'Nobody decided before the dispatcher stopped waiting.',
-    cause: 'waitForApproval.timeoutMs passed. The action was dropped from the queue; nothing ran.',
+    meaning: 'Nobody decided before the wait ended.',
+    cause:
+      'In process: waitForApproval.timeoutMs passed and the action was dropped from the queue. On the decision server: the action waited longer than maxWaitMs. Nothing ran.',
   },
   APPROVAL_UNAVAILABLE: {
     meaning: 'The action needs approval and the dispatcher has no approval queue.',

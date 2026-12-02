@@ -1,6 +1,7 @@
 # Generated, vendored or evidence content keeps its exact bytes.
 **/dist/
 **/node_modules/
+**/.venv/
 **/*.md
 **/*.json
 **/*.yml

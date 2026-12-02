@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.9.0 — 2026-11-30
+
+### Decision API (preview)
+
+- New `agent-guard-decide` in `@shieldaai/agent-guard-adapters`, and `DecisionService`,
+  `loadDecisionConfig` and `startDecisionServer` from `@shieldaai/agent-guard-adapters/decide`:
+  the guard decides a tool call that runs outside the process (a Python agent, an MCP gateway,
+  another service). The caller asks `/v1/decide`, runs the tool itself with the returned arguments
+  and reports with `/v1/report`. The checks are the guard's own. An allowed call holds a
+  concurrency slot and its maximum cost until it is reported, and a call never reported is
+  recorded as failed (effect unknown) when its lease ends. Approvals are collected with
+  `/v1/wait`, or by asking `decide` again for the same call, which never queues it twice; a
+  `callId` makes `decide` safe to repeat after a lost answer. Tools are declared in JSON, with
+  resource templates such as `ticket:{id}`. Arguments their schema does not list are refused, and
+  so is a schema that accepts any extra field. Between two placeholders a template needs a
+  separator, which values may not contain, so two argument sets never name the same resource. The
+  built-in policies and rate limits are available. Admin and task routes take separate bearer
+  tokens, each task token may have 8 requests in progress (configurable), and browsers are
+  refused. See [docs/decide-api.md](docs/decide-api.md).
+- New Python client `shieldaai-agent-guard` 0.1.0 (PyPI, `clients/python`): a `@guard.tool()`
+  decorator for plain and async functions, an admin client for tasks and approvals, and helpers
+  for LangChain, LangGraph and CrewAI. No runtime dependencies. It ignores proxy settings and
+  refuses plain HTTP to other hosts unless told otherwise. The CrewAI helper never writes to
+  CrewAI's result cache, since a cached answer would skip the check and the budget.
+
+### Agent Guard Check
+
+- `--format gitlab` writes a GitLab Code Quality report, which every GitLab tier shows in the
+  merge request widget, and `--format gitlab-sast` a GitLab security report (schema 15.2.5) with
+  stable IDs. Both list every finding: GitLab compares them with the target branch itself. The
+  GitLab CI setup is in [CI and editors](packages/check/docs/ci.md#gitlab-ci).
+- `--format backstage` writes one Backstage catalog entity per agent (`kind: Resource`,
+  `spec.type: ai-agent`), with what it can do as tags and annotations, linked to its component.
+  The owner comes from `.agc-reviews.yaml`: GitHub teams and users map to Backstage groups and
+  users. `--catalog-component` and `--catalog-owner` set the rest.
+- `--repos <dir>` scans every git checkout in a folder, each with its own `.agc.yaml`, and
+  reports one table, or JSON, inventories or Markdown, with the rules seen in the most
+  repositories. It exits 1 when any repository fails its own `fail_on`.
+
+### Documentation
+
+- New [docs/runtime-comparison.md](docs/runtime-comparison.md): the guard and the decision server
+  beside AgentCore Policy, Permit MCP Gateway, Cerbos, OPA, Docker and Kong MCP gateways,
+  NeMo Guardrails, LlamaFirewall and Entra Agent ID, from each project's own documentation.
+
+### Repository
+
+- New workflow `publish.yml` publishes a release to npm (with provenance) and PyPI from its GitHub
+  release with trusted publishing: no stored token and no browser approval per package. It needs
+  a one-time trusted-publisher setup on npm and PyPI ([releasing](docs/releasing.md)).
+- New workflow `python-client.yml` tests the client on Python 3.10 and, with LangChain and
+  CrewAI, on 3.13, against the decision server built from the same commit. Dependabot watches
+  the client's test dependencies weekly.
+
 ## 1.8.0 — 2026-11-29
 
 ### Agent Guard Check

@@ -3,7 +3,9 @@
 Several tools look at AI-agent and MCP security from different angles. This page sets Agent Guard
 Check beside three of them, using only what each project says about itself in its own
 documentation, read on 2026-11-29. Each claim links to its source. If something here is wrong or
-out of date, please [open an issue](https://github.com/ShieldaAI/agent-guard/issues).
+out of date, please [open an issue](https://github.com/ShieldaAI/agent-guard/issues). For the
+runtime side (the guard library and the decision server), see
+[How Agent Guard's runtime checks compare](runtime-comparison.md).
 
 These tools mostly complement each other: a scanner that reads repository files before merge, a
 scanner that connects to MCP servers and analyses their tool descriptions, and a gateway that sits

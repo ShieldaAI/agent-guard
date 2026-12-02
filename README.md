@@ -1,6 +1,6 @@
 # Shielda Agent Guard
 
-Two tools for limiting what AI agents can do, open source under Apache-2.0 (version 1.8.0):
+Two tools for limiting what AI agents can do, open source under Apache-2.0 (version 1.9.0):
 
 - **[Agent Guard Check](#agent-guard-check)** reads the agent configuration in a repository
   (Claude Code, Codex, Gemini CLI, Copilot, Cursor, MCP servers, agent workflows) and shows what
@@ -14,7 +14,7 @@ Two tools for limiting what AI agents can do, open source under Apache-2.0 (vers
 ## Agent Guard Check
 
 ```sh
-npx @shieldaai/agent-guard-check@1.8.0
+npx @shieldaai/agent-guard-check@1.9.0
 ```
 
 Or on every pull request:
@@ -198,6 +198,7 @@ these:
 | LangChain.js and LangGraph.js | `langChainTools` | Tools for `bindTools`, `ToolNode` and `createReactAgent` |
 | Claude Code, Claude Desktop, Cursor, VS Code, the Claude Agent SDK (any MCP client) | `registerMcpServerTools` | An MCP server whose tools go through the guard |
 | OpenTelemetry and log shippers | `openTelemetryDecisionHook`, `jsonLinesDecisionLogger` | A metric and span events for every decision, or one JSON line per decision |
+| Python (LangChain, LangGraph, CrewAI), MCP gateways, other services (preview) | `agent-guard-decide` and [`shieldaai-agent-guard`](clients/python) on PyPI | The guard decides over HTTP; your code runs the tool and reports back ([decision API](docs/decide-api.md)) |
 
 With Claude, for example:
 
@@ -266,6 +267,7 @@ All of them run offline, without an API key:
 | Limit which tools an agent can call, on which resources, with approvals and budgets, in one process | [`@shieldaai/agent-guard`](packages/core) (start here for the library) |
 | Put tools from a Model Context Protocol (MCP) server behind the same checks, and notice when a tool's definition changes | [`@shieldaai/agent-guard-mcp`](packages/mcp) |
 | Connect the guard to Claude, OpenAI, Gemini, Bedrock, the Vercel AI SDK, the OpenAI Agents SDK or LangChain; an approval queue; serve guarded tools to MCP clients | [`@shieldaai/agent-guard-adapters`](packages/adapters) |
+| **Preview:** guard tools that run outside Node.js: Python agents (LangChain, LangGraph, CrewAI), an MCP gateway, another service | `agent-guard-decide` in [`@shieldaai/agent-guard-adapters`](packages/adapters), with the Python client [`shieldaai-agent-guard`](clients/python) |
 | Test that my integration really blocks the hostile cases and still allows the ordinary ones | [`@shieldaai/agent-guard-scenarios`](packages/scenarios) |
 | **Labs:** keep budgets, revocations and used approvals across restarts; give each task its own token; governed memory; run untrusted code in a locked-down container | [`@shieldaai/agent-guard-executor`](packages/executor) |
 | **Labs, experimental:** see which agents my company declared, what they can reach, and which are risky | [`@shieldaai/agent-map`](packages/agent-map) |
@@ -388,7 +390,8 @@ the model says. An `approverId` records who approved; signing that person in is 
 | [API contract](docs/api-contract.md) and [error codes](docs/errors.md) | Exact signatures, rules and codes |
 | [Scenarios](docs/scenarios.md) | The thirteen hostile and ordinary test cases |
 | [How Agent Guard Check compares](docs/comparison.md) | Snyk Agent Scan, AgentShield, MCP gateways |
-| [Changelog](CHANGELOG.md) and [release notes](docs/releases/1.8.0.md) | What changed |
+| [How the runtime checks compare](docs/runtime-comparison.md) | AgentCore Policy, Permit, Cerbos, OPA, MCP gateways, guardrails |
+| [Changelog](CHANGELOG.md) and [release notes](docs/releases/1.9.0.md) | What changed |
 
 ## Maturity
 

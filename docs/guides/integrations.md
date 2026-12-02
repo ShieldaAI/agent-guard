@@ -176,6 +176,22 @@ A framework's tool function usually has to return a final answer. Two choices:
   action is denied with `APPROVAL_TIMEOUT` and dropped. Notify reviewers from
   `new ApprovalQueue({ onPending })`.
 
+## Python, MCP gateways and other languages (preview)
+
+When the tools run outside Node.js, run the decision server and ask it before each call. In
+Python, with the [client](../../clients/python/README.md):
+
+```python
+from shieldaai.agent_guard import TaskClient
+from shieldaai.agent_guard.langchain import guard_tools   # or shieldaai.agent_guard.crewai
+
+guard = TaskClient("http://127.0.0.1:8787", task_token)   # the token your backend created
+agent = create_react_agent(model, guard_tools(guard, [ticket_read, ticket_close]))
+```
+
+An MCP gateway does the same for each `tools/call`: decide, forward on `allow` with the returned
+arguments, report. See [the decision API](../decide-api.md) for the routes and the configuration.
+
 ## Offer guarded tools to an MCP client
 
 To give Claude Code, Claude Desktop, Cursor or VS Code tools that go through the guard, serve
