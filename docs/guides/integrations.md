@@ -176,6 +176,34 @@ A framework's tool function usually has to return a final answer. Two choices:
   action is denied with `APPROVAL_TIMEOUT` and dropped. Notify reviewers from
   `new ApprovalQueue({ onPending })`.
 
+## Without the adapters package
+
+The dispatcher is a few lines if you prefer to write it yourself. `call` is the tool name
+and arguments the model asked for; the return value is what you send back as the tool
+result:
+
+```js
+const waiting = new Map(); // prepared actions that wait for a person
+
+async function dispatch(call) {
+  try {
+    const prepared = await guard.prepare(task, { tool: call.name, args: call.input });
+    if (prepared.requiresApproval) {
+      waiting.set(prepared.id, prepared); // your review screen shows prepared.action
+      return { status: 'waiting_for_approval', actionId: prepared.id };
+    }
+    return { status: 'ok', result: await guard.execute(prepared) };
+  } catch (error) {
+    // A denial is an ordinary tool result: the model reads the code and carries on.
+    if (isGuardError(error)) return { status: 'denied', code: error.code };
+    throw error;
+  }
+}
+```
+
+When a signed-in person approves, your code calls `guard.approve(prepared, …)` and
+`guard.execute(prepared, { approvalId })`.
+
 ## Python, MCP gateways and other languages (preview)
 
 When the tools run outside Node.js, run the decision server and ask it before each call. In

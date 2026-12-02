@@ -147,3 +147,19 @@ For validating what a model returns, see SafeCall for
 [Node.js](https://github.com/GuardianMesh/llm-safecall-node#readme) and
 [Python](https://github.com/GuardianMesh/llm-safecall#readme). For dependency
 advisories, see [Security Watch](https://github.com/ShieldaAI/security-watch#readme).
+
+## Maturity
+
+All packages share one version number. Two things differ per package: what the version number
+promises (the API), and how much real use stands behind it. None of the packages has known
+production users yet; each is tested in this repository's CI, and Check also runs on this
+repository's own pull requests.
+
+| Package | API promise | Maturity |
+| --- | --- | --- |
+| `@shieldaai/agent-guard-check` | Semantic versioning for command-line flags, exit codes, rule IDs and JSON and SARIF output since 1.3.0. A minor release can add rules, so pin the exact version in CI. | Released; the most complete part of the project. |
+| `@shieldaai/agent-guard`, `-mcp`, `-scenarios` | Root exports follow semantic versioning. | Released. |
+| `@shieldaai/agent-guard-adapters` | Root exports follow semantic versioning (since 1.2.0). Provider and framework shapes follow those APIs; a breaking change on their side is fixed in a minor release. | Released. CI tests the adapters against recorded request and response shapes; a [paid runner](guides/model-selected-provider-trials.md) measures live models on demand. |
+| `@shieldaai/agent-guard-executor` | Semantic versioning for the root, `/sandbox`, `/pilot` and `/ops` exports and for the ledger format. `/inventory` is experimental; `/internal` has no promise. | **Labs.** Early; exercised by tests and pilot tooling only. |
+| `@shieldaai/agent-map` | None: the API and graph model may change in a minor release. | **Labs, experimental.** Needs Neo4j and a Python collector that is not on npm. |
+| Agent Ops, the Agent Map viewer, the Python collector | Source in this repository, not npm packages. | **Labs.** Reference implementations. |
