@@ -14,6 +14,12 @@ export interface ReportInput {
   /** Stable key within the rule, agent and file; line numbers are left out so moved text keeps its key. */
   readonly subject: string;
   readonly agent?: Agent | undefined;
+  /**
+   * `agent`: the finding is about the agent as a whole and `location` only points at one example
+   * grant. The fingerprint then leaves the file out, so a change that only swaps which grant is
+   * quoted (an MCP server in `.mcp.json` for a `Bash(*)` rule in settings) keeps the same key.
+   */
+  readonly anchor?: 'agent';
   readonly severity?: Severity;
   readonly confidence?: Confidence;
   readonly fix?: string;

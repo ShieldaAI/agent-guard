@@ -66,6 +66,31 @@ function writePrivate(path: string, text: string): void {
 const USAGE = `Usage: ${TOOL_NAME} [path] [options]
 
 Shows what each AI agent in a repository can do and flags authority it does not need.
+Reads files only and never runs repository code; no network calls unless you ask for them.
+
+Common options:
+  --base <git-ref>                     Pull-request mode: report only what the change made worse
+  --format <text|markdown|sarif|json|inventory>  Output format (default: text)
+  --output <file>                      Write the report to a file instead of stdout
+  --fail-on <severity|none>            Exit 1 at or above this severity (default: high)
+  --fix-dry-run                        Print safe fixes as a diff (--fix writes them)
+  --include-user                       Also read your own ~/.claude, ~/.codex and ~/.gemini settings
+  --mcp [root]                         Run the read-only MCP server (stdio); must be the first argument
+  --list-rules                         Print every rule and exit
+  --help-all                           Every option: baselines, Agent Guard and live evidence,
+                                       GitHub branch rules, SARIF import, the Claude Code hook
+  --version                            Print the version
+
+Examples:
+  npx @shieldaai/agent-guard-check
+  npx @shieldaai/agent-guard-check --base origin/main --format markdown
+
+Exit codes: 0 nothing at or above --fail-on, 1 findings, 2 usage or read error.
+`;
+
+const USAGE_ALL = `Usage: ${TOOL_NAME} [path] [options]
+
+Shows what each AI agent in a repository can do and flags authority it does not need.
 Reads files only: it never runs repository code. It makes no network calls unless you ask
 for live evidence with --live or --agent-map-url, or for branch rules with --github-repo.
 
@@ -108,7 +133,8 @@ Fixing:
   --fix-dry-run                        Print the fixes as a diff without writing
 
   --version                            Print the version
-  --help                               Print this help
+  --help                               Print the common options
+  --help-all                           Print this help
 
 Exit codes: 0 no findings at or above --fail-on, 1 findings, 2 usage, read or live-evidence error.
 `;
@@ -159,7 +185,8 @@ class UsageError extends Error {}
 function readInput(path: string): string {
   let fd: number | undefined;
   try {
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    // Read-only: the mode is never used, but no call here may create a file others can read.
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0), 0o600);
     const info = fstatSync(fd);
     if (!info.isFile()) throw new UsageError(`${path} is not a regular file`);
     if (info.size > MAX_INPUT_BYTES) throw new UsageError(`${path} is larger than ${MAX_INPUT_BYTES} bytes`);
@@ -249,6 +276,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         hook: { type: 'boolean', default: false },
         version: { type: 'boolean', default: false },
         help: { type: 'boolean', default: false },
+        'help-all': { type: 'boolean', default: false },
       },
     });
   } catch (error) {
@@ -261,9 +289,13 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   }
   const { values, positionals } = parsed;
   // As a SessionStart hook, anything on stdout goes into Claude's context: --hook prints nothing there.
-  if (values.hook && (values.help || values.version || values['list-rules'])) {
+  if (values.hook && (values.help || values['help-all'] || values.version || values['list-rules'])) {
     io.stderr('--hook takes only --fail-on, --min-confidence and a path.\n');
     return 1;
+  }
+  if (values['help-all']) {
+    io.stdout(USAGE_ALL);
+    return 0;
   }
   if (values.help) {
     io.stdout(USAGE);
@@ -436,22 +468,33 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       const source = new DirectorySource(root);
       const plan = planFixes(head, source, overlay => scan({ root, ...options, source: overlay }));
       const diffs = plan.edits.map(formatDiff).join('');
-      if (values['fix-dry-run']) {
-        io.stdout(diffs || 'No safe fixes to apply.\n');
+      const explain = () => {
         for (const skip of plan.skipped)
           io.stderr(oneLine(`not fixed: ${skip.finding.ruleId} ${skip.finding.location.file}: ${skip.reason}`) + '\n');
+        for (const item of plan.manual)
+          io.stderr(oneLine(`needs you: ${item.finding.ruleId} ${item.finding.location.file}: ${item.reason}`) + '\n');
+      };
+      if (values['fix-dry-run']) {
+        const open = plan.skipped.length + plan.manual.length;
+        io.stdout(
+          diffs ||
+            (open
+              ? `No safe automatic fix for these ${open} finding(s); why each needs a person is on stderr.\n`
+              : 'No safe fixes to apply.\n'),
+        );
+        explain();
         return 0;
       }
       for (const edit of plan.edits) {
         const target = resolve(root, ...edit.path.split('/'));
         // Re-check the file did not change while planning: never overwrite someone's edit.
         if (readFileSync(target, 'utf8') !== edit.before) throw new UsageError(`${edit.path} changed during --fix`);
-        writeFileSync(target, edit.after);
+        // The file exists (read just above), so it keeps its permissions; 0o600 only if it vanished since.
+        writeFileSync(target, edit.after, { mode: 0o600 });
         for (const item of edit.fixed)
           io.stderr(oneLine(`fixed: ${item.ruleId} ${edit.path}: ${item.description}`) + '\n');
       }
-      for (const skip of plan.skipped)
-        io.stderr(oneLine(`not fixed: ${skip.finding.ruleId} ${skip.finding.location.file}: ${skip.reason}`) + '\n');
+      explain();
       if (plan.edits.length) head = scan({ root, ...options });
     }
 

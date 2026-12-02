@@ -217,7 +217,7 @@ out of date reads `unknown`; it is never shown as an empty list.
 
 The operations behind these views are `get_inventory_health`,
 `list_undeclared_activity` and `list_unclaimed_identities`. The
-[Agent Map package README](../../packages/agent-map/README.md#discovery) documents their
+[Agent Map package README](../../packages/agent-map/docs/graph.md#discovery) documents their
 fields and limits.
 
 ## See how agents connect
@@ -231,7 +231,7 @@ snapshot. Hosts that use manifest v4 also declare each deployment's network isol
 open egress or a missing sandbox on any deployment. A shared item is declared evidence that
 agents could exchange data, not that they did; no network traffic is observed. A team reader
 sees sharing only among the agents it may see. The
-[Agent Map package README](../../packages/agent-map/README.md#topology) documents the
+[Agent Map package README](../../packages/agent-map/docs/graph.md#topology) documents the
 fields and limits.
 
 ## Read the map

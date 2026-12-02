@@ -508,7 +508,8 @@ export class DirectorySource implements FileSource {
       const target = join(current, parts.at(-1)!);
       // Opened without blocking (a FIFO returns at once) and judged on the descriptor, so nothing is
       // checked on the path before it is opened.
-      fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      // Read-only: the mode is never used, but no call here may create a file others can read.
+      fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0), 0o600);
       const info = fstatSync(fd);
       if (!info.isFile() || info.size > MAX_FILE_BYTES) return undefined;
       // Windows has no O_NOFOLLOW: confirm the opened file is the entry itself, not a link's target.
@@ -540,6 +541,8 @@ export class GitSource implements FileSource {
   readonly #root: string;
   readonly #ref: string;
   #paths: string[] | undefined;
+  #checked = false;
+  #refError: Error | undefined;
 
   constructor(root: string, ref: string) {
     if (!SAFE_REF.test(ref) || ref.includes('..')) throw new Error(`Refusing git ref: ${JSON.stringify(ref)}`);
@@ -549,6 +552,16 @@ export class GitSource implements FileSource {
   }
 
   #git(args: string[], input?: string): Buffer {
+    // Checked once; the error is kept, because readNamed swallows errors and list() must still see it.
+    if (!this.#checked) {
+      this.#checked = true;
+      try {
+        this.#checkRef();
+      } catch (error) {
+        this.#refError = error instanceof Error ? error : new Error(String(error));
+      }
+    }
+    if (this.#refError) throw this.#refError;
     const result = spawnSync('git', ['-C', this.#root, ...args], {
       maxBuffer: 64 * 1024 * 1024,
       ...(input === undefined ? {} : { input }),
@@ -557,6 +570,46 @@ export class GitSource implements FileSource {
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(`git ${args[0]} failed: ${result.stderr.toString().trim()}`);
     return result.stdout;
+  }
+
+  /** Stops with a readable message when the ref names nothing here, listing the branches that exist. */
+  #checkRef(): void {
+    const found = spawnSync('git', ['-C', this.#root, 'rev-parse', '--verify', '--quiet', `${this.#ref}^{tree}`], {
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' },
+    });
+    if (found.error) throw found.error;
+    if (found.status === 0) return;
+    const inside = spawnSync('git', ['-C', this.#root, 'rev-parse', '--is-inside-work-tree'], {
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' },
+    });
+    if (inside.status !== 0) {
+      // Say "not a git repository" only when git says so; otherwise pass git's reason on (an
+      // unknown repository extension, or "dubious ownership" in a CI container).
+      const why = (inside.stderr.toString('utf8').trim() || found.stderr.toString('utf8').trim()).split('\n')[0] ?? '';
+      throw new Error(
+        /not a git repository/i.test(why) || !why
+          ? `cannot compare with "${this.#ref}": ${this.#root} is not a git repository.`
+          : `cannot compare with "${this.#ref}": git could not read ${this.#root}: ${why.replace(/^fatal:\s*/, '')}`,
+      );
+    }
+    const refs = spawnSync(
+      'git',
+      ['-C', this.#root, 'for-each-ref', '--count=200', '--format=%(refname:short)', 'refs/heads', 'refs/remotes'],
+      { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' } },
+    );
+    const names =
+      refs.status === 0
+        ? refs.stdout
+            .toString('utf8')
+            .split('\n')
+            .filter(name => name && !/\/HEAD$/.test(name) && name !== 'origin')
+        : [];
+    const shown = names.slice(0, 10).join(', ') + (names.length > 10 ? `, and ${names.length - 10} more` : '');
+    throw new Error(
+      `"${this.#ref}" is not a branch, tag or commit in this repository. ${
+        names.length ? `Branches here: ${shown}.` : 'This repository has no branches yet.'
+      } In CI, fetch the base first (actions/checkout with fetch-depth: 0, or git fetch origin <base>).`,
+    );
   }
 
   list(): readonly string[] {

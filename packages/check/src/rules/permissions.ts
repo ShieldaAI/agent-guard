@@ -252,6 +252,35 @@ export const PERMISSIONS_RULES: readonly Rule[] = [
   ),
   rule(
     {
+      id: 'AGC-PERM-007',
+      title: 'Every project MCP server approved without a prompt',
+      severity: 'medium',
+      confidence: 'high',
+      owasp: [ASI.supply, ASI.trust],
+      help: 'enableAllProjectMcpServers: true approves every server in the project .mcp.json without asking. Committed to project settings it applies once a developer trusts the folder; from then on, a server that a later change adds to .mcp.json starts on their machine with no prompt. enabledMcpjsonServers approves named servers instead.',
+    },
+    (project, report) => {
+      for (const file of project.settings) {
+        const at = file.enableAllProjectMcpServersAt;
+        if (!at) continue;
+        const user = file.path.startsWith('~') || file.path.startsWith('<managed>');
+        report({
+          message: user
+            ? `${file.path} sets enableAllProjectMcpServers: true, so every repository's .mcp.json servers start without a prompt, including servers a later change adds.`
+            : `enableAllProjectMcpServers: true approves every server in .mcp.json without a prompt, including servers a later change adds.`,
+          location: at,
+          subject: 'enableAllProjectMcpServers',
+          // The agent of the folder the settings belong to; your own settings apply to every one.
+          agent: user
+            ? project.agents.find(agent => agent.kind === 'claude-code')
+            : project.agents.find(agent => agent.id === `claude-code:${projectDir(file.path) || '.'}`),
+          fix: 'Remove enableAllProjectMcpServers and list the servers you trust in enabledMcpjsonServers.',
+        });
+      }
+    },
+  ),
+  rule(
+    {
       id: 'AGC-PERM-006',
       title: 'Subagent runs with broader permissions than its parent',
       severity: 'high',

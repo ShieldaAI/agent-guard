@@ -22,7 +22,7 @@ your files there is nothing for it to read.
 ## What it runs, reads and sends
 
 - **Runs:** the skill has the agent run
-  `npx --yes @shieldaai/agent-guard-check@1.7.0 <repository>` from a temporary folder outside the
+  `npx --yes @shieldaai/agent-guard-check@1.8.0 <repository>` from a temporary folder outside the
   repository, so the repository's own `.npmrc` or `node_modules` cannot change which scanner
   runs. The version is pinned and changes only with a new plugin version, and the package pins
   its two dependencies exactly (neither has its own), so it always runs the same code. If a sandbox blocks
@@ -49,7 +49,7 @@ counts as a risk. The full rule list is in
 - In CI: the [Agent Guard Check GitHub Action](https://github.com/ShieldaAI/agent-guard/tree/main/packages/check#github-action)
   fails a pull request that widens an agent's authority.
 - On every Claude Code session: the `--hook` mode checks your local and personal settings at
-  session start. See [the hook docs](https://github.com/ShieldaAI/agent-guard/tree/main/packages/check#on-every-claude-code-session---hook).
+  session start. See [the hook docs](https://github.com/ShieldaAI/agent-guard/blob/main/packages/check/docs/what-it-reads.md#on-every-claude-code-session---hook).
 
 ## Support and license
 

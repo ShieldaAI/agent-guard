@@ -1,16 +1,58 @@
 # Shielda Agent Guard
 
-Agent Guard decides which tool calls an AI agent is allowed to make. Your application
-registers each tool, gives every task access to specific resources, and sends the agent's
-calls through one guard. A call outside what the task was given never runs. A destructive
-call can wait until a person approves that exact action.
+Two tools for limiting what AI agents can do, open source under Apache-2.0 (version 1.8.0):
 
-It is a TypeScript library for Node.js 22 or newer (22.13 for the executor and Agent
-Map). The core has no third-party runtime dependencies. Version 1.7.0; licensed under
-Apache-2.0.
+- **[Agent Guard Check](#agent-guard-check)** reads the agent configuration in a repository
+  (Claude Code, Codex, Gemini CLI, Copilot, Cursor, MCP servers, agent workflows) and shows what
+  each agent can do. On a pull request it reports what the change made worse. One command, no
+  account, and the scan itself makes no network calls. **Start here.**
+- **The guard** is a TypeScript library that decides which tool calls an agent is allowed to
+  make. Your application registers each tool, gives every task access to specific resources, and
+  sends the agent's calls through one guard. A call outside what the task was given never runs.
+  A destructive call can wait until a person approves that exact action.
 
-It works with Claude, OpenAI, Gemini, Bedrock, the Vercel AI SDK, the OpenAI Agents SDK,
-LangChain and any MCP client such as Claude Code: see [Connect it to a model](#connect-it-to-a-model).
+## Agent Guard Check
+
+```sh
+npx @shieldaai/agent-guard-check@1.8.0
+```
+
+Or on every pull request:
+
+```yaml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ShieldaAI/agent-guard-check-action@v1
+```
+
+A pull request that replaces one read-only GitHub tool with the whole GitHub MCP server and adds
+`WebFetch` gets this (trimmed):
+
+```text
+This change adds 3 finding(s): 1 critical, 2 medium.
+Authority widened by this change:
+  Claude Code (project): writes yes, with approval -> yes, no approval
+  Claude Code (project): sends data out yes, with approval -> yes, no approval
+
+New findings:
+  CRITICAL AGC-TRI-001  .mcp.json:3
+           Claude Code (project) reads private data (mcp__github), reads untrusted input (mcp__github) and can send data out without approval (mcp__github).
+           Fix: Require approval for "mcp__github", or remove one of the three legs.
+  MEDIUM   AGC-PERM-002  .claude/settings.json:3
+           "mcp__github" allows every GitHub tool without asking, including ones that send data out.
+```
+
+It reads files only and never runs repository code. Output as text, Markdown, SARIF (GitHub code
+scanning) or JSON; `--fix-dry-run` proposes edits that only remove authority. It is also a
+pre-commit hook, an MCP server and a plugin for Claude Code and Codex. The
+[Check README](packages/check/README.md) has the details, and
+[how it compares](docs/comparison.md) sets it beside Snyk Agent Scan, AgentShield and MCP gateways.
+
+## The guard library
+
+The guard is a TypeScript library for Node.js 22 or newer. The core has no third-party runtime
+dependencies. It works with Claude, OpenAI, Gemini, Bedrock, the Vercel AI SDK, the OpenAI Agents
+SDK, LangChain and any MCP client such as Claude Code: see [Connect it to a model](#connect-it-to-a-model).
 
 ## The problem
 
@@ -220,13 +262,13 @@ All of them run offline, without an API key:
 
 | I want to… | Package |
 | --- | --- |
-| Limit which tools an agent can call, on which resources, with approvals and budgets, in one process | [`@shieldaai/agent-guard`](packages/core) (start here) |
+| See what the agents configured in a repository can do, and catch a pull request that widens them (Claude Code, Codex, Gemini CLI, Copilot, MCP servers, plugins, agent workflows) | [`@shieldaai/agent-guard-check`](packages/check) (no code changes needed) |
+| Limit which tools an agent can call, on which resources, with approvals and budgets, in one process | [`@shieldaai/agent-guard`](packages/core) (start here for the library) |
 | Put tools from a Model Context Protocol (MCP) server behind the same checks, and notice when a tool's definition changes | [`@shieldaai/agent-guard-mcp`](packages/mcp) |
-| Keep budgets, revocations and used approvals across restarts (an action still waiting at a restart is reviewed again); give each task its own token; governed memory; run untrusted code in a locked-down container | [`@shieldaai/agent-guard-executor`](packages/executor) |
 | Connect the guard to Claude, OpenAI, Gemini, Bedrock, the Vercel AI SDK, the OpenAI Agents SDK or LangChain; an approval queue; serve guarded tools to MCP clients | [`@shieldaai/agent-guard-adapters`](packages/adapters) |
 | Test that my integration really blocks the hostile cases and still allows the ordinary ones | [`@shieldaai/agent-guard-scenarios`](packages/scenarios) |
-| See which agents my company declared, what they can reach, and which are risky (experimental) | [`@shieldaai/agent-map`](packages/agent-map) |
-| Check agent configuration in a repository (Claude Code, Codex, Gemini CLI, MCP servers, plugins, agent workflows) before it merges: what each agent can do, what a pull request widened, and whether it matches the guard and what is deployed | [`@shieldaai/agent-guard-check`](packages/check) |
+| **Labs:** keep budgets, revocations and used approvals across restarts; give each task its own token; governed memory; run untrusted code in a locked-down container | [`@shieldaai/agent-guard-executor`](packages/executor) |
+| **Labs, experimental:** see which agents my company declared, what they can reach, and which are risky | [`@shieldaai/agent-map`](packages/agent-map) |
 
 Install the same version of each package you use. The [package guide](docs/package-guide.md)
 has a short example for each.
@@ -261,10 +303,10 @@ Every row applies only to calls routed through the guard.
   The adapters package sends the same events to OpenTelemetry or as JSON log lines.
 - **Across restarts.** The executor keeps receipts and recent events in its ledger and can
   export decision traces.
-- **For reviewers.** [Agent Ops](apps/agent-ops/README.md) is a reference web app in this
+- **For reviewers (labs).** [Agent Ops](apps/agent-ops/README.md) is a reference web app in this
   repository where a signed-in person sees the exact prepared change, approves or denies
   it, and checks the outcome.
-- **For the whole fleet.** [Agent Map](packages/agent-map/README.md) and its viewer list the
+- **For the whole fleet (labs, experimental).** [Agent Map](packages/agent-map/README.md) and its viewer list the
   agents you declared, their owners, grants and resources, and flag an agent that can read
   private data, read outside content and send data out.
 
@@ -345,20 +387,24 @@ the model says. An `approverId` records who approved; signing that person in is 
 | [Threat model](docs/threat-model.md) | Who is trusted and what is assumed hostile |
 | [API contract](docs/api-contract.md) and [error codes](docs/errors.md) | Exact signatures, rules and codes |
 | [Scenarios](docs/scenarios.md) | The thirteen hostile and ordinary test cases |
-| [Changelog](CHANGELOG.md) and [release notes](docs/releases/1.7.0.md) | What changed |
+| [How Agent Guard Check compares](docs/comparison.md) | Snyk Agent Scan, AgentShield, MCP gateways |
+| [Changelog](CHANGELOG.md) and [release notes](docs/releases/1.8.0.md) | What changed |
 
-## Stability
+## Maturity
 
-All packages share one version number. What it promises differs:
+All packages share one version number. Two things differ per package: what the version number
+promises (the API), and how much real use stands behind it. None of the packages has known
+production users yet; each is tested in this repository's CI, and Check also runs on this
+repository's own pull requests.
 
-| Package | In 1.0 |
-| --- | --- |
-| `@shieldaai/agent-guard`, `-mcp`, `-scenarios` | Stable. Root exports follow semantic versioning. |
-| `@shieldaai/agent-guard-adapters` | Stable from 1.2.0 (its first release). Root exports follow semantic versioning. Provider and framework shapes follow those APIs; a breaking change on their side is fixed in a minor release. |
-| `@shieldaai/agent-guard-executor` | Stable for the root, `/sandbox`, `/pilot` and `/ops` exports and for the ledger format. `/inventory` is experimental; `/internal` has no promise. |
-| `@shieldaai/agent-map` | Experimental. Its API and graph model may change in a minor release. |
-| `@shieldaai/agent-guard-check` | Stable from 1.3.0 (its first release) for its command-line flags, exit codes, rule IDs and JSON and SARIF output. A minor release can add rules, so pin the exact version in CI. |
-| Agent Ops, the viewer, the Python collector | Source in this repository, not npm packages. |
+| Package | API promise | Maturity |
+| --- | --- | --- |
+| `@shieldaai/agent-guard-check` | Semantic versioning for command-line flags, exit codes, rule IDs and JSON and SARIF output since 1.3.0. A minor release can add rules, so pin the exact version in CI. | Released; the most complete part of the project. |
+| `@shieldaai/agent-guard`, `-mcp`, `-scenarios` | Root exports follow semantic versioning. | Released. |
+| `@shieldaai/agent-guard-adapters` | Root exports follow semantic versioning (since 1.2.0). Provider and framework shapes follow those APIs; a breaking change on their side is fixed in a minor release. | Released. CI tests the adapters against recorded request and response shapes; a [paid runner](docs/guides/model-selected-provider-trials.md) measures live models on demand. |
+| `@shieldaai/agent-guard-executor` | Semantic versioning for the root, `/sandbox`, `/pilot` and `/ops` exports and for the ledger format. `/inventory` is experimental; `/internal` has no promise. | **Labs.** Early; exercised by tests and pilot tooling only. |
+| `@shieldaai/agent-map` | None: the API and graph model may change in a minor release. | **Labs, experimental.** Needs Neo4j and a Python collector that is not on npm. |
+| Agent Ops, the Agent Map viewer, the Python collector | Source in this repository, not npm packages. | **Labs.** Reference implementations. |
 
 ## Run from source
 
@@ -378,19 +424,21 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the rest.
 
 ## What is in this repository
 
-The product is the guard in `packages/core`. Everything else builds on it or supports it.
+Agent Guard Check (`packages/check`) and the guard (`packages/core`) are the two released
+products. Folders marked labs are early or experimental.
 
 | Folder | Contents |
 | --- | --- |
 | `packages/core` | The guard: `@shieldaai/agent-guard`. Start here. |
-| `packages/mcp`, `packages/executor`, `packages/scenarios` | The MCP adapter, the durable executor and the conformance scenarios. |
+| `packages/mcp`, `packages/scenarios` | The MCP adapter and the conformance scenarios. |
+| `packages/executor` | The durable executor (labs). |
 | `packages/adapters` | Provider and framework adapters, the dispatcher and the approval queue. |
-| `packages/agent-map`, `apps/agent-map` | Agent Map (experimental): the inventory service and its browser viewer. |
+| `packages/agent-map`, `apps/agent-map` | Agent Map (labs, experimental): the inventory service and its browser viewer. |
 | `packages/check` | Agent Guard Check: a scanner for agent configuration files, with a GitHub Action, an MCP server, a pre-commit hook and a container. |
 | `plugins/agent-guard-check` | The Agent Guard Check plugin for Claude Code, Codex and Antigravity: the skill and the MCP server in one folder. `.claude-plugin/` and `.agents/plugins/` at the root list it as a marketplace. |
 | `plugins/agent-guard-check-skill` | The same plugin with the skill only, for Anthropic's plugin directory, which takes no local MCP servers or scripts from organizations it has not verified. |
-| `apps/agent-ops` | Agent Ops: a reference web app for reviewing and approving agent requests. Not an npm package. |
-| `integrations/cartography` | A Python collector that feeds Agent Map from the executor and from AWS. |
+| `apps/agent-ops` | Agent Ops (labs): a reference web app for reviewing and approving agent requests. Not an npm package. |
+| `integrations/cartography` | A Python collector that feeds Agent Map from the executor and from AWS (labs). |
 | `deployment` | The Docker isolation profile for untrusted code, and the runbooks for running Agent Ops and the collector. |
 | `examples` | Runnable examples; see its [README](examples/README.md). |
 | `docs` | Guides and reference; start at the [docs index](docs/README.md). |

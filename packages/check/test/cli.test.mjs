@@ -216,7 +216,10 @@ test('Markdown with --base shows the widened capabilities as a table', async t =
   git(dir, 'commit', '-q', '-m', 'base');
   writeFileSync(join(dir, '.claude/settings.json'), settings({ allow: ['Bash(npm test:*)', 'WebFetch'] }));
   const out = (await run(['.', '--base', 'main', '--format', 'markdown'], dir)).stdout;
-  assert.match(out, /^### Agent Guard Check: Agent authority changed: \d+ widened/);
+  assert.match(
+    out,
+    /^### Agent Guard Check: This change adds (no findings|\d+ finding\(s\)[^;\n]*); \d+ capability level\(s\) widened/,
+  );
   assert.match(
     out,
     /\| Claude Code \(project\) \| sends data out \| yes, with approval \| \*\*yes, no approval\*\* \| WebFetch \(\.claude\/settings\.json:5\) \|/,

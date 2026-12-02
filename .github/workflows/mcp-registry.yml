@@ -5,14 +5,14 @@ name: MCP Registry
 # It signs in with GitHub's OIDC token for this repository, which the registry accepts for the
 # io.github.ShieldaAI namespace: no personal access token or stored secret is involved.
 # Runs on a published GitHub release (the release script creates it after npm publish), or by
-# hand for an existing release: gh workflow run mcp-registry.yml -f version=1.7.0
+# hand for an existing release: gh workflow run mcp-registry.yml -f version=1.8.0
 on:
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       version:
-        description: Released version to publish, such as 1.7.0 (its tag v<version> must exist)
+        description: Released version to publish, such as 1.8.0 (its tag v<version> must exist)
         required: true
 permissions:
   contents: read

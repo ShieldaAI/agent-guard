@@ -1,6 +1,6 @@
 {
   "name": "@shieldaai/agent-guard-mcp",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Authorize MCP tool calls in TypeScript with approved metadata, task-scoped resources and Agent Guard.",
   "license": "Apache-2.0",
   "type": "module",
@@ -53,8 +53,8 @@
     "prepublishOnly": "node ../../scripts/release-check.mjs"
   },
   "dependencies": {
-    "jose": "6.2.13",
-    "@shieldaai/agent-guard": "1.7.0",
+    "jose": "6.2.18",
+    "@shieldaai/agent-guard": "1.8.0",
     "@modelcontextprotocol/client": "2.4.0"
   }
 }

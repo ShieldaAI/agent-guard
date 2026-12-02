@@ -1,10 +1,9 @@
 name: Constrained observer acceptance
-# Timing-sensitive stress signal. It is not a pull-request check: on shared runners its
-# p95 overhead and cadence gates have passed and failed on identical code. It runs
-# nightly on the default branch and on demand; results are recorded, never required.
+# Timing-sensitive stress signal for the experimental inventory observer. On shared
+# runners its p95 overhead and cadence gates pass and fail on identical code (8 of 10
+# nightly runs failed in November 2026 with no code change), so it runs on demand only.
+# Results are recorded, never required.
 on:
-  schedule:
-    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
       source_commit:

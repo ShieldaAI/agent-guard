@@ -122,7 +122,7 @@ Candidates written by an older collector version are not rewritten on upgrade.
 The graph does not keep the policies needed to recompute them: complete a new
 AWS capture and then a new executor collection to replace them.
 
-The Agent Map [reference API/viewer](../../packages/agent-map/README.md#iam-policy-evidence)
+The Agent Map [reference API/viewer](../../packages/agent-map/docs/graph.md#iam-policy-evidence)
 exposes this layer only through visible task, execution and resource bindings.
 It verifies collection ownership, capture hashes/times, provider consistency and
 independent freshness, then rechecks the observations before returning. It exposes

@@ -25,6 +25,7 @@ export const TRIFECTA_RULES: readonly Rule[] = [
           location: way.location,
           subject: 'trifecta',
           agent,
+          anchor: 'agent',
           fix: `Require approval for "${way.via}", or remove one of the three legs.`,
         });
       }
@@ -53,6 +54,7 @@ export const TRIFECTA_RULES: readonly Rule[] = [
             location: way.location,
             subject: 'trifecta-ask',
             agent,
+            anchor: 'agent',
             fix: 'Keep that prompt, and remove one leg where you can.',
           });
         } else if (yes === 2 && values.includes('unknown')) {
@@ -67,6 +69,7 @@ export const TRIFECTA_RULES: readonly Rule[] = [
             location: grant.location,
             subject: `trifecta-unknown:${unknownName}`,
             agent,
+            anchor: 'agent',
             fix: 'Confirm what that path can do; if it can, treat this as AGC-TRI-001.',
           });
         }

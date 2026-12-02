@@ -1,7 +1,7 @@
 import type { Finding, ScanResult } from './types.js';
 import { SEVERITY_ORDER } from './types.js';
 import type { FileSource } from './source.js';
-import { isRecord } from './text.js';
+import { isRecord, parseJsonc } from './text.js';
 
 /**
  * Safe, local fixes. Each candidate edit is checked by scanning the edited files again: it is
@@ -21,6 +21,8 @@ export interface FixPlan {
   readonly edits: readonly FileEdit[];
   /** Findings a fix was tried for but not kept, with the reason. */
   readonly skipped: readonly { readonly finding: Finding; readonly reason: string }[];
+  /** Findings with no automatic fix at all, with why a person has to make the change. */
+  readonly manual: readonly { readonly finding: Finding; readonly reason: string }[];
 }
 
 type Candidate = { readonly description: string; readonly apply: (text: string) => string | undefined };
@@ -34,7 +36,42 @@ const ALLOW_RULES = new Set([
   'AGC-PER-001',
   'AGC-PER-002',
   'AGC-TRI-001',
+  // Moving the unchecked grant behind approval removes the risk the same way a runtime check would.
+  'AGC-COV-001',
 ]);
+
+/** Why a rule's findings have no automatic fix: printed per finding, so "nothing fixed" is explained. */
+const MANUAL_REASONS: readonly [RegExp, string][] = [
+  [
+    /^AGC-SUP-00[16]$/,
+    'pinning needs a version or digest you have reviewed; the scanner runs offline and does not pick one',
+  ],
+  [/^AGC-SUP-002$/, 'switching to https only works if the server serves https; check it, then change the URL'],
+  [/^AGC-SUP-/, 'removing or replacing a download or plugin source changes what the agent can use; that is your call'],
+  [/^AGC-SEC-/, 'a committed secret must be revoked and rotated; deleting it from the file leaves it in git history'],
+  [/^AGC-TXT-/, 'instruction text is prose; its author has to rewrite it'],
+  [/^AGC-TRG-/, 'changing what triggers a workflow changes who can run it; that is the repository owner’s decision'],
+  [/^AGC-IDN-/, 'switching credentials needs a new token or role set up outside the repository'],
+  [
+    /^AGC-GOV-00[14]$/,
+    'code owners and branch rules name people and live partly on GitHub; the scanner does not guess them',
+  ],
+  [/^AGC-GOV-/, 'the text to add (a purpose, a model version) is yours to choose'],
+  [/^AGC-COV-/, 'a runtime check is a hook or gateway you choose and install'],
+  [/^AGC-TRI-/, 'removing a leg means choosing which capability the agent gives up'],
+  [/^AGC-PERM-006$/, 'the subagent’s permissionMode is its author’s choice; remove it if it was not deliberate'],
+  [/^AGC-(REV|POL)-/, 'review records and policy are signed off by their owners'],
+  [/^AGC-(AGX|DRF)-/, 'this comes from Agent Guard records or live evidence, not from a file the fixer edits'],
+  [/^AGC-CFG-/, 'the scanner could not read or model this configuration, so it cannot edit it'],
+];
+
+function manualReason(finding: Finding, path: string): string {
+  const known = MANUAL_REASONS.find(([pattern]) => pattern.test(finding.ruleId));
+  if (known) return known[1];
+  if (ALLOW_RULES.has(finding.ruleId) || finding.ruleId === 'AGC-PERM-001')
+    return `the fixer edits only .claude/settings.json and workflow files, not ${path}`;
+  return 'no automatic fix for this rule; see the Fix line in the report';
+}
 
 const DEFAULT_TURNS = 30;
 const DEFAULT_TIMEOUT = 30;
@@ -57,12 +94,118 @@ function editJson(text: string, change: (data: Record<string, unknown>) => boole
   return `${JSON.stringify(data, null, indentOf(text))}${text.endsWith('\n') ? '\n' : ''}`;
 }
 
-/** The allow entry written on a given line of a settings file, if there is exactly one. */
-function allowEntryAt(text: string, line: number): string | undefined {
-  const source = text.split('\n')[line - 1];
+/**
+ * The JSON strings in a line of text, left to right. One pass: a quote that is never closed ends
+ * the scan, where a regular expression would retry from every later quote and take quadratic time
+ * on a planted line such as `"\"!\"!\"!...`.
+ */
+function quoted(text: string): string[] {
+  const out: string[] = [];
+  let start = -1;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (start < 0) {
+      if (char === '"') start = i;
+    } else if (char === '\\') {
+      i++;
+    } else if (char === '"') {
+      try {
+        out.push(JSON.parse(text.slice(start, i + 1)) as string);
+      } catch {
+        // Not a valid JSON string (a raw control character, a bad escape): skipped.
+      }
+      start = -1;
+    }
+  }
+  return out;
+}
+
+function allowList(text: string): readonly unknown[] {
+  try {
+    const data: unknown = JSON.parse(text);
+    const permissions = isRecord(data) ? data['permissions'] : undefined;
+    return isRecord(permissions) && Array.isArray(permissions['allow']) ? permissions['allow'] : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The text inside each outermost pair of parentheses: "(Bash(*))" gives "Bash(*)". */
+function parenthesized(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = -1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '(') {
+      if (depth === 0) start = i + 1;
+      depth += 1;
+    } else if (text[i] === ')' && depth > 0) {
+      depth -= 1;
+      if (depth === 0) out.push(text.slice(start, i));
+    }
+  }
+  return out;
+}
+
+/**
+ * The allow entry a finding points at: the only allow entry on its line, or, when the line holds
+ * several (a settings file written on one line), the only allow entry the finding's message names.
+ */
+function allowEntryFor(text: string, finding: Finding): string | undefined {
+  const source = text.split('\n')[finding.location.line - 1];
   if (source === undefined) return undefined;
-  const strings = [...source.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(match => JSON.parse(`"${match[1]}"`) as string);
-  return strings.length === 1 ? strings[0] : undefined;
+  const onLine = quoted(source);
+  if (onLine.length === 1) return onLine[0];
+  const allow = allowList(text);
+  const listed = [...new Set(onLine.filter(item => allow.includes(item)))];
+  if (listed.length === 1) return listed[0];
+  const named = [
+    ...new Set(
+      [...quoted(finding.message), ...parenthesized(finding.message).flatMap(group => group.split(', '))].filter(
+        item => allow.includes(item) && (!onLine.length || onLine.includes(item)),
+      ),
+    ),
+  ];
+  return named.length === 1 ? named[0] : undefined;
+}
+
+/** enableAllProjectMcpServers -> enabledMcpjsonServers with the servers .mcp.json holds today. */
+function approveNamedServers(servers: readonly string[]): Candidate {
+  return {
+    description: `replace enableAllProjectMcpServers with enabledMcpjsonServers: [${servers.map(name => JSON.stringify(name)).join(', ')}]`,
+    apply: text =>
+      editJson(text, data => {
+        if (data['enableAllProjectMcpServers'] !== true) return false;
+        const earlier = Array.isArray(data['enabledMcpjsonServers']) ? data['enabledMcpjsonServers'] : [];
+        // A server the user rejected stays rejected, and is not approved for the day the rejection goes.
+        const disabled = Array.isArray(data['disabledMcpjsonServers']) ? data['disabledMcpjsonServers'] : [];
+        const merged = [...new Set([...earlier, ...servers])].filter(name => !disabled.includes(name));
+        // Rebuilt so the approved list takes the place of whichever of the two keys came first.
+        const entries = Object.entries(data);
+        for (const key of Object.keys(data)) delete data[key];
+        for (const [key, value] of entries) {
+          if (key === 'enableAllProjectMcpServers' || key === 'enabledMcpjsonServers') {
+            if (!('enabledMcpjsonServers' in data)) data['enabledMcpjsonServers'] = merged;
+          } else data[key] = value;
+        }
+        return true;
+      }),
+  };
+}
+
+/** Server names in the .mcp.json next to a settings file's .claude folder; undefined if unreadable. */
+function projectServers(settingsPath: string, source: FileSource): string[] | undefined {
+  const dir = settingsPath.replace(/(^|\/)\.claude\/settings(\.local)?\.json$/, '$1');
+  const text = source.read(`${dir}.mcp.json`);
+  if (text === undefined) return [];
+  try {
+    // Only read, never rewritten: comments and trailing commas are fine here, as in the scan.
+    const data: unknown = parseJsonc(text);
+    const servers = isRecord(data) ? data['mcpServers'] : undefined;
+    return isRecord(servers) ? Object.keys(servers) : [];
+  } catch {
+    return undefined;
+  }
 }
 
 function moveToAsk(entry: string): Candidate {
@@ -182,19 +325,28 @@ function addMaxTurns(line: number): Candidate {
   };
 }
 
-function candidateFor(finding: Finding, text: string): Candidate | undefined {
+type Choice = Candidate | { readonly manual: string };
+
+function candidateFor(finding: Finding, text: string, source: FileSource): Choice {
   const path = finding.location.file;
   const settings = /(^|\/)\.claude\/settings(\.local)?\.json$/.test(path);
   const workflow = /^\.github\/workflows\/[^/]+\.ya?ml$/.test(path);
   if (settings && ALLOW_RULES.has(finding.ruleId)) {
-    const entry = allowEntryAt(text, finding.location.line);
-    return entry === undefined ? undefined : moveToAsk(entry);
+    const entry = allowEntryFor(text, finding);
+    if (entry !== undefined) return moveToAsk(entry);
+    return { manual: 'the finding does not point at one permissions.allow entry the fixer can move' };
+  }
+  if (settings && finding.ruleId === 'AGC-PERM-007') {
+    const servers = projectServers(path, source);
+    return servers === undefined
+      ? { manual: '.mcp.json could not be read, so the fixer cannot list its servers' }
+      : approveNamedServers(servers);
   }
   if (settings && finding.ruleId === 'AGC-PERM-001') return NO_BYPASS;
   if (workflow && finding.ruleId === 'AGC-PERM-001') return dropSkipFlag(finding.location.line);
   if (workflow && finding.ruleId === 'AGC-LIM-002') return addStepTimeout(finding.location.line);
   if (workflow && finding.ruleId === 'AGC-LIM-001') return addMaxTurns(finding.location.line);
-  return undefined;
+  return { manual: manualReason(finding, path) };
 }
 
 /** A source that returns edited text for some paths and the original for the rest. */
@@ -230,6 +382,7 @@ export function planFixes(result: ScanResult, source: FileSource, rescan: (sourc
   const current = new Map<string, string>();
   const fixed = new Map<string, { ruleId: string; fingerprint: string; description: string }[]>();
   const skipped: { finding: Finding; reason: string }[] = [];
+  const manual: { finding: Finding; reason: string }[] = [];
   let baseline = result;
   for (const original of result.findings) {
     // Earlier edits move lines: use the finding as the latest scan reports it.
@@ -237,9 +390,15 @@ export function planFixes(result: ScanResult, source: FileSource, rescan: (sourc
     if (!finding) continue; // fixed by an earlier edit
     const path = finding.location.file;
     const text = current.get(path) ?? source.read(path);
-    if (text === undefined) continue;
-    const candidate = candidateFor(finding, text);
-    if (!candidate) continue;
+    if (text === undefined) {
+      manual.push({ finding, reason: manualReason(finding, path) });
+      continue;
+    }
+    const candidate = candidateFor(finding, text, source);
+    if ('manual' in candidate) {
+      manual.push({ finding, reason: candidate.manual });
+      continue;
+    }
     const after = candidate.apply(text);
     if (after === undefined || after === text) {
       skipped.push({ finding, reason: 'the file is not in a shape the fixer edits safely (comments, block scalars)' });
@@ -273,7 +432,11 @@ export function planFixes(result: ScanResult, source: FileSource, rescan: (sourc
     after,
     fixed: fixed.get(path) ?? [],
   }));
-  return { edits, skipped };
+  // A finding passed over early can be resolved by a later edit (moving Bash(*) to ask ends a
+  // trifecta): report only what is still there after every edit.
+  const left = new Set(baseline.findings.map(item => item.fingerprint));
+  const open = (item: { finding: Finding }) => left.has(item.finding.fingerprint);
+  return { edits, skipped: skipped.filter(open), manual: manual.filter(open) };
 }
 
 /** A unified diff of one edit, for review before writing. */

@@ -232,16 +232,19 @@ current security fixes.
 
 ## Stability by package
 
+"Stable" here is an API promise (semantic versioning), not a statement about production use: no
+package has known production users yet. Labs packages are early or experimental.
+
 | Package | Stability |
 | --- | --- |
 | `@shieldaai/agent-guard` | Stable |
 | `@shieldaai/agent-guard-mcp` | Stable |
 | `@shieldaai/agent-guard-scenarios` | Stable. The scenario catalog has its own version. |
 | `@shieldaai/agent-guard-adapters` | Stable root export from its first release. Provider and framework shapes follow those APIs; a breaking change on their side is fixed in a minor release. |
-| `@shieldaai/agent-guard-executor` | Stable, except `/inventory` (experimental) and `/internal` (no promise). Every 1.x executor opens ledgers written by earlier 1.x versions and by `0.1.0-alpha.3`. |
-| `@shieldaai/agent-map` and the Cartography integration | Experimental. Published as 1.0.0 but outside the compatibility promise. |
+| `@shieldaai/agent-guard-executor` | Labs. API stable, except `/inventory` (experimental) and `/internal` (no promise). Every 1.x executor opens ledgers written by earlier 1.x versions and by `0.1.0-alpha.3`. |
+| `@shieldaai/agent-map` and the Cartography integration | Labs, experimental. Published as 1.0.0 but outside the compatibility promise. |
 | `@shieldaai/agent-guard-check` | Stable from 1.3.0 (its first release) for its command-line flags, exit codes, rule IDs and JSON and SARIF output. A minor release can add rules or widen one to catch a missed case, so pin the exact version in CI; the GitHub Action and the pre-commit hook do. |
-| Agent Ops | Reference app in the source tree |
+| Agent Ops | Labs: reference app in the source tree |
 
 Stable exports follow semantic versioning from 1.0.0. Experimental exports can
 change in a minor release. There is no long-term-support line; security fixes go

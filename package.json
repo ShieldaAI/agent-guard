@@ -1,7 +1,7 @@
 {
   "name": "shielda-agent-guard-workspace",
   "private": true,
-  "version": "1.7.0",
+  "version": "1.8.0",
   "license": "Apache-2.0",
   "type": "module",
   "workspaces": [
@@ -36,7 +36,7 @@
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
     "@types/node": "22.20.5",
-    "prettier": "3.9.10",
+    "prettier": "3.10.1",
     "typescript": "7.0.2"
   }
 }
