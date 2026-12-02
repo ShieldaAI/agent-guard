@@ -155,7 +155,9 @@ def test_protocol_errors_are_service_errors(server: Any, task: TaskClient) -> No
         task.decide("ticket_read", {"id": object()})
     assert unserializable.value.detail == "ARGUMENTS_NOT_JSON"
     with pytest.raises(ServiceError) as closed:
-        TaskClient("http://127.0.0.1:9", "agd_" + "x" * 43, timeout=2).decide("ticket_read")
+        # Windows retries a refused connection for about 2 s before failing it; a longer timeout
+        # lets the refusal arrive first on every platform (elsewhere it is immediate).
+        TaskClient("http://127.0.0.1:9", "agd_" + "x" * 43, timeout=15).decide("ticket_read")
     assert closed.value.code == "CONNECTION_FAILED" and closed.value.retryable
 
 
