@@ -55,6 +55,10 @@
 - Dependencies: dependency-review-action 5.0.1, CodeQL action 4.39.5, prettier 3.10.1, axe-core
   4.14.1, neo4j-driver 6.3.2, openid-client 6.9.1, jose 6.2.18; Cartography 0.145.0, PyYAML 6.0.4,
   ruff 0.17.6 in the collector.
+- Security: the lockfile takes cross-spawn 7.1.2 (via `@modelcontextprotocol/client`, used by
+  `@shieldaai/agent-guard-mcp`) for GHSA-ghv9-86vm-4v8m, command injection on Windows when
+  spawning batch files. Fresh installs of earlier versions already resolve 7.1.2 from the existing
+  `^7.0.5` range.
 
 ## 1.7.0 — 2026-11-24
 
