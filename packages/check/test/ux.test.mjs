@@ -193,6 +193,19 @@ test('--fix-dry-run edits a one-line settings file and explains every finding it
   assert.match(readFileSync(join(dir, '.claude/settings.json'), 'utf8'), /bypassPermissions/);
 });
 
+test('--fix-dry-run reads a planted line of unclosed escaped quotes in linear time', async t => {
+  // 600 KB of `\"!` after an unclosed quote: a regular expression that retries from every quote
+  // took minutes on this line (CodeQL js/polynomial-redos); one pass takes milliseconds.
+  const line = `  "permissions": { "allow": ["Bash(*)"] } // "${'\\"!'.repeat(200_000)}`;
+  const dir = repo({ '.claude/settings.json': `{\n${line}\n}\n` });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const started = Date.now();
+  const result = await run(['.', '--fix-dry-run'], dir);
+  assert.equal(result.code, 0);
+  assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started} ms`);
+  assert.match(result.stderr, /needs you: AGC-PERM-002 \.claude\/settings\.json/);
+});
+
 test('--fix-dry-run with nothing it can fix says why for each finding', async t => {
   const dir = repo({
     '.mcp.json': mcp({ github: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] } }),

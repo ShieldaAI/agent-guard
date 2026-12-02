@@ -9,6 +9,9 @@
   applies once a developer trusts the folder, so a server that a later change adds to `.mcp.json`
   starts on their machine without asking. `--fix` replaces it with `enabledMcpjsonServers` listing
   the servers `.mcp.json` holds today, leaving out any in `disabledMcpjsonServers`.
+- `--fix` and `--fix-dry-run` read string values in one pass. A settings line with an unclosed
+  quote followed by many escaped quotes (`"\"!\"!...`) took quadratic time, minutes for a 600 KB
+  line, so a planted file could stall the fixer. Found by CodeQL `js/polynomial-redos`.
 - `--base`: the headline counts new findings. A change that adds `defaultMode: bypassPermissions`
   next to an existing `Bash(*)` widens no capability level, but it adds a critical finding; the
   report used to open with "No agent gained authority in this change" above it. It now opens with

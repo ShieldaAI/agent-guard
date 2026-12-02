@@ -185,7 +185,8 @@ class UsageError extends Error {}
 function readInput(path: string): string {
   let fd: number | undefined;
   try {
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    // Read-only: the mode is never used, but no call here may create a file others can read.
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0), 0o600);
     const info = fstatSync(fd);
     if (!info.isFile()) throw new UsageError(`${path} is not a regular file`);
     if (info.size > MAX_INPUT_BYTES) throw new UsageError(`${path} is larger than ${MAX_INPUT_BYTES} bytes`);
@@ -488,7 +489,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         const target = resolve(root, ...edit.path.split('/'));
         // Re-check the file did not change while planning: never overwrite someone's edit.
         if (readFileSync(target, 'utf8') !== edit.before) throw new UsageError(`${edit.path} changed during --fix`);
-        writeFileSync(target, edit.after);
+        // The file exists (read just above), so it keeps its permissions; 0o600 only if it vanished since.
+        writeFileSync(target, edit.after, { mode: 0o600 });
         for (const item of edit.fixed)
           io.stderr(oneLine(`fixed: ${item.ruleId} ${edit.path}: ${item.description}`) + '\n');
       }

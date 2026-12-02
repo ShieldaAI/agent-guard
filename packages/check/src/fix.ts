@@ -94,14 +94,30 @@ function editJson(text: string, change: (data: Record<string, unknown>) => boole
   return `${JSON.stringify(data, null, indentOf(text))}${text.endsWith('\n') ? '\n' : ''}`;
 }
 
+/**
+ * The JSON strings in a line of text, left to right. One pass: a quote that is never closed ends
+ * the scan, where a regular expression would retry from every later quote and take quadratic time
+ * on a planted line such as `"\"!\"!\"!...`.
+ */
 function quoted(text: string): string[] {
-  return [...text.matchAll(/"((?:[^"\\]|\\.)*)"/g)].flatMap(match => {
-    try {
-      return [JSON.parse(`"${match[1]}"`) as string];
-    } catch {
-      return [];
+  const out: string[] = [];
+  let start = -1;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (start < 0) {
+      if (char === '"') start = i;
+    } else if (char === '\\') {
+      i++;
+    } else if (char === '"') {
+      try {
+        out.push(JSON.parse(text.slice(start, i + 1)) as string);
+      } catch {
+        // Not a valid JSON string (a raw control character, a bad escape): skipped.
+      }
+      start = -1;
     }
-  });
+  }
+  return out;
 }
 
 function allowList(text: string): readonly unknown[] {

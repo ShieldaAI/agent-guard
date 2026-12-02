@@ -508,7 +508,8 @@ export class DirectorySource implements FileSource {
       const target = join(current, parts.at(-1)!);
       // Opened without blocking (a FIFO returns at once) and judged on the descriptor, so nothing is
       // checked on the path before it is opened.
-      fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      // Read-only: the mode is never used, but no call here may create a file others can read.
+      fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0), 0o600);
       const info = fstatSync(fd);
       if (!info.isFile() || info.size > MAX_FILE_BYTES) return undefined;
       // Windows has no O_NOFOLLOW: confirm the opened file is the entry itself, not a link's target.
