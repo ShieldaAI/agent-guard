@@ -214,6 +214,69 @@ The guard keeps its state in memory, and it has no effect on operations that do
 not go through it. [Support and limits](../support-and-limits.md) lists what it
 covers and what stays with you.
 
+## A fuller example
+
+A tool that validates its arguments, checks the record's version when it acts, and waits
+for a reviewer in your own interface:
+
+```ts
+import { AgentGuard } from '@shieldaai/agent-guard';
+
+const guard = new AgentGuard();
+const records = new Map([['record-A', { tenant: 'acme', version: 'v1' }]]);
+const fingerprint = guard.registerTool({
+  name: 'records.delete',
+  description: 'Delete one record',
+  requiresApproval: true,
+  parse: input => {
+    if (!input || typeof input !== 'object' || Array.isArray(input) ||
+        Object.keys(input).length !== 1 || !('recordId' in input) ||
+        typeof input.recordId !== 'string') throw new Error('Invalid arguments');
+    return { recordId: input.recordId };
+  },
+  resolve: (args, task) => {
+    const { recordId } = args as { recordId: string }; // normalized above
+    const record = records.get(recordId);
+    if (!record || record.tenant !== task.tenantId) throw new Error('Record unavailable');
+    return { resourceId: recordId, tenantId: record.tenant, resourceVersion: record.version };
+  },
+  execute: (_args, { action, task, signal }) => {
+    signal.throwIfAborted();
+    const record = records.get(action.resourceId);
+    if (!record || record.tenant !== task.tenantId || record.version !== action.resourceVersion)
+      throw new Error('Record changed');
+    // This map operation is synchronous. Use a conditional write/transaction at a real service.
+    records.delete(action.resourceId);
+    return { value: { deleted: action.resourceId } };
+  },
+});
+guard.approveTool('records.delete', fingerprint);
+
+const task = guard.createTask({
+  id: 'cleanup-1', principalId: 'operator-42', tenantId: 'acme',
+  grants: [{ tool: 'records.delete', resources: ['record-A'] }],
+  budget: { maxCalls: 1, maxConcurrent: 1, maxCost: 0, deadline: Date.now() + 60_000 },
+});
+const prepared = await guard.prepare(task, {
+  tool: 'records.delete', args: { recordId: 'record-A' },
+});
+
+// Trusted integration supplied by your application. Deny or close returns false.
+declare function reviewInHostUI(input: {
+  action: typeof prepared.action; digest: string; expiresAt: number;
+}): Promise<false | { authenticatedReviewerId: string; digest: string }>;
+const expiresAt = Date.now() + 30_000;
+const review = await reviewInHostUI({ action: prepared.action, digest: prepared.digest, expiresAt });
+if (!review || review.digest !== prepared.digest) throw new Error('Action not approved');
+const approvalId = guard.approve(prepared, {
+  approverId: review.authenticatedReviewerId, expiresAt,
+});
+const result = await guard.execute(prepared, { approvalId });
+```
+
+Take the task's tenant and the resource's owner from your own records, never from what
+the model says. An `approverId` records who approved; signing that person in is your job.
+
 ## Next steps
 
 - [Delegation](delegation.md): hand part of a task to a sub-agent.

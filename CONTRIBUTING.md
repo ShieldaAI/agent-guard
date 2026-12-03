@@ -33,6 +33,29 @@ sandbox tests, the Neo4j integration tests of the Python collector (see its
 used by one recovery test, which builds a small test-only helper; published packages do
 not need a compiler.
 
+## What is in this repository
+
+Agent Guard Check (`packages/check`) and the guard (`packages/core`) are the two released
+products. Folders marked labs are early or experimental.
+
+| Folder | Contents |
+| --- | --- |
+| `packages/core` | The guard: `@shieldaai/agent-guard`. Start here. |
+| `packages/mcp`, `packages/scenarios` | The MCP adapter and the conformance scenarios. |
+| `packages/executor` | The durable executor (labs). |
+| `packages/adapters` | Provider and framework adapters, the dispatcher and the approval queue. |
+| `packages/agent-map`, `apps/agent-map` | Agent Map (labs, experimental): the inventory service and its browser viewer. |
+| `packages/check` | Agent Guard Check: a scanner for agent configuration files, with a GitHub Action, an MCP server, a pre-commit hook and a container. |
+| `plugins/agent-guard-check` | The Agent Guard Check plugin for Claude Code, Codex and Antigravity: the skill and the MCP server in one folder. `.claude-plugin/` and `.agents/plugins/` at the root list it as a marketplace. |
+| `plugins/agent-guard-check-skill` | The same plugin with the skill only, for Anthropic's plugin directory, which takes no local MCP servers or scripts from organizations it has not verified. |
+| `apps/agent-ops` | Agent Ops (labs): a reference web app for reviewing and approving agent requests. Not an npm package. |
+| `integrations/cartography` | A Python collector that feeds Agent Map from the executor and from AWS (labs). |
+| `deployment` | The Docker isolation profile for untrusted code, and the runbooks for running Agent Ops and the collector. |
+| `examples` | Runnable examples; see its [README](examples/README.md). |
+| `docs` | Guides and reference; start at the [docs index](docs/README.md). |
+| `schemas` | JSON Schemas for the inventory formats. |
+| `evals`, `scripts`, `tools` | Test data, build and release scripts, and browser-test dependencies. Not part of any package. |
+
 ## What a change should include
 
 - **A new protection** needs two tests: an unsafe request that never reaches its handler,

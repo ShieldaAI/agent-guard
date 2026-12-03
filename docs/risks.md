@@ -23,6 +23,23 @@ outside it.
 | scenarios | `@shieldaai/agent-guard-scenarios` | Thirteen paired hostile and benign test cases (S01 to S13) you run against your own integration. |
 | map | `@shieldaai/agent-map` with the Cartography collector | Read-only inventory of declared agents, their grants, resources and identities, plus leads to activity and cloud identities nobody declared. It never grants or blocks anything. |
 
+## At a glance
+
+| OWASP risk | What Agent Guard does | Does not cover | Package |
+| --- | --- | --- | --- |
+| ASI01 Agent Goal Hijack | A task can only use what you granted it. If you label tools that read outside content, tools you choose need a fresh approval or are refused afterwards. | Detecting the injection. The labels are off by default, and the guard trusts the labels you set. | core, executor, mcp |
+| ASI02 Tool Misuse and Exploitation | A call runs only if the task was granted that tool on that exact resource, in its tenant, to an allowed recipient, within its limits. Destructive calls can wait for approval. | Data you did not mark sensitive; secrets that are encoded or split; what a handler does once allowed. | core, executor |
+| ASI03 Identity and Privilege Abuse | The agent cannot choose its own identity or tenant. A sub-task only ever gets less than its parent. Revoking a parent revokes its sub-tasks. | Identity across machines; the credentials your handlers hold. | core, executor, mcp |
+| ASI04 Agentic Supply Chain Vulnerabilities | You approve each tool's definition. If it changes, calls are refused until you review it. MCP definitions can be pinned by a digest. | A tool or server that changes what it does without changing its definition; the packages you install. | core, mcp, executor |
+| ASI05 Unexpected Code Execution (RCE) | Optional Docker profile: no network, no host credentials, and files leave the container only after a review. | Ordinary handlers, which are not isolated. | executor |
+| ASI06 Memory & Context Poisoning | Memory that goes through the executor records where each entry came from and can be quarantined or rolled back. Stored text never grants a permission. | Spotting poisoned content; memory kept anywhere else. | executor |
+| ASI07 Insecure Inter-Agent Communication | A message from another agent carries no authority. Authority moves only through tasks your code creates. | Signing, encrypting or authenticating messages between agents. | core, executor |
+| ASI08 Cascading Failures | Calls, parallel calls, cost and time are capped per task and its parents. An unknown outcome is held for a person and never retried. | Limits shared across separate processes or machines. | core, executor |
+| ASI09 Human-Agent Trust Exploitation | An approval is for one exact action, once, until it expires. The executor lets the review screen read the action from its ledger. | A person approving a harmful action that is shown accurately. | core, executor |
+| ASI10 Rogue Agents | Revocation, budgets and deadlines. A read-only inventory of the agents you declared, plus a list of activity that no declared agent accounts for. | Finding agents that do not use the guard; watching behavior. | core, executor, map |
+
+Every row applies only to calls routed through the guard.
+
 ## Risk by risk
 
 ### ASI01 Agent Goal Hijack

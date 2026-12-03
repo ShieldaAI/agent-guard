@@ -111,7 +111,9 @@ try {
   cpSync(join(root, 'scripts/pilot-review-package-consumer.mjs'), join(consumer, 'pilot-review-consumer.mjs'));
   console.log(run(process.execPath, ['pilot-review-consumer.mjs'], consumer).trim());
   const readmes = [
-    join(root, 'README.md'),
+    // The root README's runnable example is JavaScript (scripts/readme-try-it.test.mjs runs it);
+    // its TypeScript example lives in the walkthrough.
+    join(root, 'docs/guides/tool-permissions.md'),
     ...[
       'agent-guard',
       'agent-guard-mcp',
@@ -123,7 +125,7 @@ try {
   ];
   for (const [index, path] of readmes.entries()) {
     const examples = [...readFileSync(path, 'utf8').matchAll(/```ts\r?\n([\s\S]*?)\r?\n```/g)];
-    if (examples.length === 0) throw new Error(`Missing TypeScript README example: ${path}`);
+    if (examples.length === 0) throw new Error(`Missing TypeScript example: ${path}`);
     for (const [example, match] of examples.entries()) {
       writeFileSync(join(consumer, `readme-${index}-${example}.mts`), match[1]);
     }
