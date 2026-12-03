@@ -32,7 +32,7 @@ root [release state](../release-state.json) (do not publish while blocked), [sup
    `packages/check/server.json` with the repository's OIDC token. To publish an existing release
    by hand: `gh workflow run mcp-registry.yml -f version=<version>`.
 
-Release notes link the release pull request and its CI run; add the merged commit's CI run in the GitHub release. If you publish from CI, use npm trusted publishing with `--provenance` so each package carries a signed statement of the commit it was built from; no workflow in this repository holds a publishing token today.
+Release notes link the release pull request and its CI run; add the merged commit's CI run in the GitHub release. If you publish from CI, use npm trusted publishing with `--provenance` so each package carries a signed statement of the commit it was built from. No workflow holds a publishing token except, while npm/cli#9969 is open, an `NPM_TOKEN` secret in the `release` environment that a maintainer adds for a release and deletes after (below).
 
 Timing signals (admission during polling, and the constrained observer) do not run on pull requests or on a schedule:
 shared runners pass and fail them on identical code. Run them by hand (`gh workflow run constrained-observer.yml`,
@@ -49,8 +49,27 @@ builds the Python client. Two publish jobs in the `release` environment then onl
 files and upload what each registry does not have yet: npm with provenance (core first; `latest`
 moves only forward, an older line gets a `v<major>.<minor>-latest` tag) and PyPI. Each registry
 accepts the job's GitHub OIDC token, so there is no stored token and no browser approval per
-package. It has not run end to end yet: watch the first run, and keep the manual commands
-below as the fallback.
+package.
+
+**npm trusted publishing does not work for this repository yet.** npm's OIDC exchange rejects
+GitHub's immutable subject claim (`repo:ShieldaAI@<id>/agent-guard@<id>:…`), which repositories
+created after 2026-07-15 always use and cannot switch off; npm then tries an unauthenticated
+upload and gets `E404` on `PUT` ([npm/cli#9969](https://github.com/npm/cli/issues/9969)). The
+1.9.0 run failed this way. PyPI accepts the same token. Until npm fixes it, publish npm one of two
+ways:
+
+- **From your machine** (what 1.9.0 used): the commands under [Commands](#commands), from a full
+  clone of the merged commit, with the token described below.
+- **From the workflow with a fallback token**: add a granular npm token (read and write on the
+  `@shieldaai` packages only, short expiry) as the secret `NPM_TOKEN` in the `release` environment,
+  publish the release (or rerun the failed `npm` job), then delete the secret and revoke the token.
+  npm tries OIDC first and uses the token only when the exchange fails, so nothing changes once npm
+  fixes the bug. Provenance is still recorded: it uses the job's OIDC token, not the npm one.
+
+Either way, a publish that exits 0 is not proof. With 2FA on the account, npm may only *stage* a
+token publish for approval on npmjs.com; the version is missing until someone approves it. The
+workflow waits up to 10 minutes for every version it submitted and fails, naming them, if any is
+still missing. From your machine, check each with `npm view <package>@<version> version gitHead`.
 
 One-time setup by a maintainer:
 
@@ -66,8 +85,8 @@ One-time setup by a maintainer:
 - **PyPI**: a pending trusted publisher for `shieldaai-agent-guard` with the same four values (it
   becomes a normal one after the first upload, which is also when the name is reserved).
 
-Until that is set up, publish with the commands below from a clean clone of the merged commit.
-A granular npm token with "Bypass two-factor authentication" ticked, kept in a temporary
+Until that is set up (and for npm, until npm/cli#9969 is fixed), publish with the commands below
+from a clean clone of the merged commit. A granular npm token with "Bypass two-factor authentication" ticked, kept in a temporary
 `NPM_CONFIG_USERCONFIG` file, stops npm asking for an approval per package. npm plans to take direct
 publishing away from such tokens (targeted for January 2027; they will only stage a publish that a
 maintainer approves), so treat this as a stopgap until trusted publishing works. Never put a token on

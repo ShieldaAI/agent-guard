@@ -15,6 +15,13 @@ name: Publish
 #           ShieldaAI / agent-guard / publish.yml / environment `release`.
 #   PyPI:   a (pending) trusted publisher for shieldaai-agent-guard with the same four values.
 #
+# npm trusted publishing does not work for this repository yet: npm rejects GitHub's immutable OIDC
+# subject claim, which repositories created after 2026-07-15 always use (npm/cli#9969). Until npm
+# fixes it, the npm job needs a fallback: an `NPM_TOKEN` secret in the `release` environment (a
+# granular token limited to the @shieldaai packages; add it for the release and delete it after),
+# which npm uses when the OIDC exchange fails. Without one, publish npm from your machine
+# (docs/releasing.md). The PyPI job is not affected.
+#
 # Runs on a published GitHub release whose tag is v<version> on main, or by hand from the tag:
 #   gh workflow run publish.yml --ref v1.9.0 -f version=1.9.0
 # Versions already on a registry are skipped, so a rerun publishes only what is missing.
@@ -118,7 +125,7 @@ jobs:
   npm:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     environment: release
     permissions:
       contents: read
@@ -135,11 +142,17 @@ jobs:
       - name: Publish what npm does not have yet
         env:
           VERSION: ${{ needs.build.outputs.version }}
+          # Used only if npm's OIDC exchange fails (npm/cli#9969); empty when the secret is not set.
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           version=$(npm --version)
           node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); process.exit(a>11||(a===11&&(b>5||(b===5&&c>=1)))?0:1)' "$version" ||
             { echo "::error::npm $version is too old for trusted publishing (11.5.1 or later)" >&2; exit 1; }
+          if [ -n "$NODE_AUTH_TOKEN" ]; then
+            echo "::notice::NPM_TOKEN is set: npm uses it if the OIDC exchange fails (npm/cli#9969)"
+          fi
+          submitted=()
           # Core first, everything that depends on it after.
           for name in agent-guard agent-guard-mcp agent-guard-scenarios agent-guard-adapters agent-guard-executor agent-map agent-guard-check; do
             package="@shieldaai/$name"
@@ -159,9 +172,33 @@ jobs:
             if [ "$(printf '%s\n%s\n' "$latest" "$VERSION" | sort -V | tail -1)" != "$VERSION" ]; then
               tag="v${VERSION%.*}-latest"
             fi
-            npm publish "$file" --access public --tag "$tag" --provenance
-            echo "::notice::published $package@$VERSION (tag $tag)"
+            if ! npm publish "$file" --access public --tag "$tag" --provenance; then
+              if [ -z "$NODE_AUTH_TOKEN" ]; then
+                echo "::error::npm refused $package. If the log shows E404 on PUT, npm's OIDC exchange failed (npm/cli#9969): add an NPM_TOKEN secret to the release environment and rerun this job, or publish from your machine (docs/releasing.md)" >&2
+              else
+                echo "::error::npm refused $package with NPM_TOKEN as well: check the token's packages, expiry and 2FA setting" >&2
+              fi
+              exit 1
+            fi
+            submitted+=("$package")
+            echo "::notice::submitted $package@$VERSION (tag $tag)"
           done
+
+          # A publish that exits 0 is not proof: a token publish can be staged for approval, and the
+          # version then stays missing. Wait for each one to be readable.
+          deadline=$((SECONDS + 600))
+          missing=()
+          for package in ${submitted[@]+"${submitted[@]}"}; do
+            until [ "$(npm view "$package@$VERSION" version 2> /dev/null || true)" = "$VERSION" ]; do
+              [ "$SECONDS" -lt "$deadline" ] || { missing+=("$package"); continue 2; }
+              sleep 10
+            done
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::not on npm after 10 minutes: ${missing[*]}. If npm staged them for approval, approve them on npmjs.com, then rerun this job (what npm has is skipped)" >&2
+            exit 1
+          fi
+          echo "::notice::${#submitted[@]} package(s) at $VERSION are readable on npm"
 
   pypi:
     needs: build
