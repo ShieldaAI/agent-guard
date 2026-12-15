@@ -1,5 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+} from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
 /** Files larger than this are skipped: agent config is small, and a huge file is not worth parsing. */
@@ -77,6 +87,8 @@ export interface FileSource {
   readonly skippedFiles?: readonly string[];
   /** Links where configuration lives that were not followed (they leave the root or do not resolve). */
   readonly linkedFiles?: readonly string[];
+  /** What each of those links says, as written (`../vendor/agents/x.md`), where it could be read. */
+  readonly linkTargets?: ReadonlyMap<string, string>;
   /** Agent configuration inside a folder the walk skips (`vendor/.claude`): not read, reported. */
   readonly skippedConfig?: readonly string[];
   /** Whether the walk stopped (MAX_ENTRIES, MAX_DEPTH), so some files were never looked at. */
@@ -318,6 +330,7 @@ export class DirectorySource implements FileSource {
   skipped = 0;
   readonly skippedFiles: string[] = [];
   readonly linkedFiles: string[] = [];
+  readonly linkTargets = new Map<string, string>();
   readonly caseVariants: string[] = [];
   readonly caseCollisions: [string, string][] = [];
   readonly skippedConfig: string[] = [];
@@ -431,7 +444,14 @@ export class DirectorySource implements FileSource {
               this.#aliases.set(path, target.path);
               found.push(path);
             }
-          } else if (isCandidate(path) || CONFIG_FOLDER.test(path)) this.linkedFiles.push(path);
+          } else if (isCandidate(path) || CONFIG_FOLDER.test(path)) {
+            this.linkedFiles.push(path);
+            try {
+              this.linkTargets.set(path, readlinkSync(full, 'utf8'));
+            } catch {
+              // Unreadable: reported as an unresolved link.
+            }
+          }
           continue;
         }
         if (info.isDirectory()) {
@@ -533,6 +553,7 @@ export class GitSource implements FileSource {
   skipped = 0;
   readonly skippedFiles: string[] = [];
   readonly linkedFiles: string[] = [];
+  readonly linkTargets = new Map<string, string>();
   readonly caseVariants: string[] = [];
   readonly skippedConfig: string[] = [];
   readonly caseCollisions: [string, string][] = [];
@@ -723,7 +744,10 @@ export class GitSource implements FileSource {
           }
           continue;
         }
-        if (isCandidate(link.path) || CONFIG_FOLDER.test(link.path)) this.linkedFiles.push(link.path);
+        if (isCandidate(link.path) || CONFIG_FOLDER.test(link.path)) {
+          this.linkedFiles.push(link.path);
+          this.linkTargets.set(link.path, text);
+        }
       }
     }
     // Paths that differ only in letter case are one file on macOS and Windows: which one the agent

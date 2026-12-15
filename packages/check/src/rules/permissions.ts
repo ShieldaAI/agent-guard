@@ -192,6 +192,17 @@ export const PERMISSIONS_RULES: readonly Rule[] = [
             subject: `hook:${hook.event}:${hook.command || hook.url || hook.type}`,
             fix: 'Run a script from the repository that only does local work, or remove the hook.',
           });
+        else if (judgement.reach === 'installed')
+          // A program on the machine, run with the arguments written here: the agent cannot change
+          // what it runs, but the scan cannot read what the program does either.
+          report({
+            message: `A ${hook.event} hook runs ${judgement.why}, a program installed on the machine that the scanner cannot read.`,
+            location: hook.location,
+            subject: `hook:${hook.event}:${hook.command || hook.url || hook.type}`,
+            severity: 'low',
+            confidence: 'low',
+            fix: 'Check what this program does on each event, or run a script from the repository instead.',
+          });
     },
   ),
   rule(

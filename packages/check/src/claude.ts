@@ -25,6 +25,21 @@ export interface Hook {
   readonly location: Location;
 }
 
+/**
+ * A hook's command with its `args` list (`"command": "node", "args": ["${CLAUDE_PROJECT_DIR}/x.cjs"]`)
+ * written as one shell command, so the script it runs is read and judged like any other.
+ */
+function withArgs(command: string, args: unknown): string {
+  if (!command || !Array.isArray(args)) return command;
+  const words = args.filter((arg): arg is string => typeof arg === 'string');
+  if (words.length !== args.length) return command;
+  const quote = (word: string) =>
+    /^[\w@%+=:,./${}-]+$/.test(word) && !/\$(?!\{?CLAUDE_(PROJECT_DIR|PLUGIN_ROOT)\b)/.test(word)
+      ? word
+      : `'${word.replace(/'/g, `'\\''`)}'`;
+  return [command, ...words.map(quote)].join(' ');
+}
+
 export interface ClaudeSettings {
   readonly path: string;
   readonly allow: readonly PermissionRule[];
@@ -100,10 +115,11 @@ export function parseSettings(path: string, text: string): ClaudeSettings {
           // Every hook type is kept: one that is not a command (an HTTP call, a model's decision) is
           // judged as unknown, never dropped.
           const type = asString(hook['type']) ?? 'command';
-          const command = asString(hook['command']) ?? '';
+          const program = asString(hook['command']) ?? '';
+          const command = withArgs(program, hook['args']);
           const url = asString(hook['url']);
           if (!command && type === 'command') continue;
-          const needle = JSON.stringify(command || url || type);
+          const needle = JSON.stringify(program || url || type);
           const index = text.indexOf(needle, from);
           if (index >= 0) from = index + needle.length;
           hooks.push({
@@ -128,7 +144,7 @@ export function parseSettings(path: string, text: string): ClaudeSettings {
     'fileSuggestion',
   ]) {
     const value = data[key];
-    const command = isRecord(value) ? asString(value['command']) : asString(value);
+    const command = isRecord(value) ? withArgs(asString(value['command']) ?? '', value['args']) : asString(value);
     if (command) hooks.push({ event: key, matcher: '', command, type: 'command', location: at(`"${key}"`) });
   }
   const env = isRecord(data['env'])
@@ -494,7 +510,7 @@ export function isOutsideProject(specifier: string | undefined): boolean {
   return /^(~|\/\/|\$HOME|\/(etc|home|Users|root|var|private|opt|tmp)\b)/.test(spec) || /(^|\/)\.\.(\/|$)/.test(spec);
 }
 
-const READ_ONLY_TOOL = /^(get|list|search|read|query|describe|find|fetch_|view|show|lookup|resolve|count)/i;
+export const READ_ONLY_TOOL = /^(get|list|search|read|query|describe|find|fetch_|view|show|lookup|resolve|count)/i;
 
 /** Servers by name, built once per list: a lookup per rule rather than a scan of every server. */
 const serverIndex = new WeakMap<readonly McpServer[], Map<string, McpServer>>();

@@ -98,6 +98,62 @@ export const PIPE_TO_SHELL = {
     return this.exec(text) !== null;
   },
 };
+/** Tests and fixtures: their text is input for a check (`expect_block "curl … | bash"`), not a step that runs. */
+const TEST_FILE =
+  /(^|\/)(__tests__|__mocks__|__fixtures__|tests?|specs?|fixtures?|testdata)\/|(^|\/)test_[^/]*$|[._-](test|spec)\.[a-z]+$/i;
+/** Program files where `curl … | sh` runs only when handed to a call that starts a process. */
+const CODE_FILE = /\.(c|m)?(j|t)sx?$|\.(py|rb|go|rs|php|java|kt|kts|swift|lua|cs|scala|dart)$/i;
+/** A call in program code that starts a process or a shell. */
+const EXEC_CALL =
+  /\b(exec(Sync|File|FileSync|a|vp?)?|spawn(Sync)?|system|popen|Popen|run|call|check_call|check_output|getoutput|getstatusoutput|shell_exec|passthru|proc_open|Command|ProcessBuilder|Process\.Start|\$|execute)\s*[(`]|child_process|\bos\.system\b|\bsubprocess\b|%x[{(]/;
+/** A shell line that runs quoted text as a command. */
+const SHELL_EVAL = /\b(eval|(ba|z|da|k)?sh\s+-[a-z]*c|exec)\b/;
+
+function commentLine(line: string): boolean {
+  return /^\s*(#|\/\/|\/\*|\*|--|<!--|;)/.test(line);
+}
+
+/** Whether position `index` of a shell or program line sits inside a quoted string. */
+function quoted(line: string, index: number): boolean {
+  let quote: string | undefined;
+  for (let i = 0; i < index; i++) {
+    const char = line[i]!;
+    if (char === '\\' && quote !== "'") i++;
+    else if (quote === undefined && (char === '"' || char === "'")) quote = char;
+    else if (char === quote) quote = undefined;
+  }
+  return quote !== undefined;
+}
+
+/**
+ * Where a script from the repository pipes a download into a shell, or -1. Unlike
+ * {@link PIPE_TO_SHELL} it reads the script as code: a test or fixture file, a comment, a string
+ * that is only printed or matched (`echo "  curl … | bash"`, a detector's `'curl | sh'`) and, in
+ * program code, a line with no call that starts a process near it are not a step that runs.
+ * Files of any other kind are read line by line as before.
+ */
+export function scriptPipeToShell(path: string, text: string): number {
+  if (TEST_FILE.test(path)) return -1;
+  const code = CODE_FILE.test(path);
+  const name = path.split('/').at(-1) ?? path;
+  const shell = /\.(sh|bash|zsh|ksh|dash)$/i.test(name) || /^#!.*\b(ba|z|da|k)?sh\b/.test(text);
+  const lines = text.split('\n');
+  let offset = 0;
+  for (const [i, line] of lines.entries()) {
+    const found = pipeInLine(line);
+    if (found >= 0 && !(code || shell ? commentLine(line) : false)) {
+      const real = code
+        ? lines.slice(Math.max(0, i - 2), i + 1).some(near => EXEC_CALL.test(near) && !commentLine(near))
+        : shell
+          ? !quoted(line, found) || SHELL_EVAL.test(line.slice(0, found))
+          : true;
+      if (real) return offset + found;
+    }
+    offset += line.length + 1;
+  }
+  return -1;
+}
+
 /** A download from an http(s) URL on one line: the first fetch command, then a URL after it. */
 export const REMOTE_FETCH = {
   test(text: string): boolean {

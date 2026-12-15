@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### Agent Guard Check: fewer false alarms on real repositories
+
+Measured on 66 public repositories with agent configuration: repositories failing at high went
+from 47 to 42, high and critical findings from 828 to 662, and text report entries from 1,992
+to 1,131. Every true positive the changes touch has a test next to its false positive
+(`packages/check/test/quiet.test.mjs`).
+
+- AGC-SUP-004 reads skill and hook scripts as code. Test and fixture files, comments, text that
+  is only printed (`echo "curl … | bash"`) and detector strings no longer count as a download
+  run. In program code a line counts when it, or one of the two lines before it, starts a
+  process. Quoted text in a shell script counts when it is run with `eval` or `sh -c`. A prompt
+  that says to check that nothing runs the command is no longer an instruction to run it.
+- Hooks are judged by what they actually run.
+  - Shell builtins and tests (`[[ … ]]`, `read`, `exit`) run nothing.
+  - Inline code (`python3 -c "…"`) is read: it counts as project code unless it makes requests
+    or starts programs.
+  - A program installed on the machine and run with fixed arguments is now low, with its own
+    message, instead of high. Network tools, unpinned package runners (`npx`, `bunx`, `uvx`) and
+    interpreters given code stay high.
+  - `${CLAUDE_PLUGIN_ROOT:-.}`, the `"command"` + `"args"` form, and relative paths in nested
+    settings now lead to the script, which is then read.
+  - Cursor hooks resolve from the folder that holds `.cursor`.
+- Hook approvals ignore comments. `git rev-parse` no longer counts as obfuscation; `| rev` and
+  base64 decoding still do. A word such as `decisions.md` is no longer read as a decision key.
+- AGC-CFG-001: one tool of an unidentified MCP server allowed by name is medium, or low when its
+  name says it reads. The whole server stays high.
+- AGC-CFG-002: links into a git submodule declared in `.gitmodules` that is not checked out give
+  one finding per submodule, at low. Links that put settings, MCP servers or hooks there stay
+  high.
+- Text and Markdown reports show the same finding in many files as one entry with its other
+  places. JSON and SARIF still list every place, and every finding still counts toward the gate.
+
 ## 1.9.0 — 2026-11-30
 
 ### Decision API (preview)

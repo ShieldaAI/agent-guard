@@ -3,7 +3,7 @@ import type { Rule } from './common.js';
 import type { Grant } from '../types.js';
 import type { Project } from '../model.js';
 import { withoutTrailingSlashes } from '../text.js';
-import { bashScope, HARMLESS_TOOLS, parseRule } from '../claude.js';
+import { bashScope, HARMLESS_TOOLS, parseRule, READ_ONLY_TOOL } from '../claude.js';
 import { authority, isMediated } from '../authority.js';
 import { foldPath, isInstructionPath } from '../source.js';
 
@@ -263,7 +263,9 @@ export const GOVERNANCE_RULES: readonly Rule[] = [
           fix: 'Check this capability by hand. If the value is valid, report it so the scanner can model it.',
         });
       // An MCP server the scanner cannot identify, whose tools run without asking: what they do is
-      // unknown, so it is reported at high (unknown is never treated as safe).
+      // unknown, so it is reported at high (unknown is never treated as safe). One tool allowed by
+      // name (`mcp__notes__get_note`) is what this scanner tells people to write instead of a whole
+      // server: medium, or low when the name says it only reads.
       const seen = new Set<string>();
       for (const agent of project.agents)
         for (const grant of agent.grants)
@@ -282,7 +284,10 @@ export const GOVERNANCE_RULES: readonly Rule[] = [
                 return server ? serverKey(server) : grant.tool;
               })()}`,
               agent,
-              severity: 'high',
+              severity: (() => {
+                const named = /^mcp__.+?__([A-Za-z0-9_.-]+)$/.exec(grant.via)?.[1];
+                return named === undefined ? 'high' : READ_ONLY_TOOL.test(named) ? 'low' : 'medium';
+              })(),
               confidence: 'high',
               fix: 'Keep this server behind approval, or declare what it can do in .agc.yaml (mcp_servers).',
             });
@@ -346,6 +351,28 @@ export const GOVERNANCE_RULES: readonly Rule[] = [
           severity: severityOf(path),
           fix: 'Commit the configuration as a regular file.',
         });
+      // Links into a declared submodule resolve once submodules are checked out; CI checkouts and
+      // plain clones leave them empty. One finding per submodule. A link that puts settings, MCP
+      // servers or hooks there stays high: whoever controls the submodule controls what they grant.
+      const bySubmodule = new Map<string, string[]>();
+      for (const { path, submodule } of project.submoduleLinks)
+        bySubmodule.set(submodule, [...(bySubmodule.get(submodule) ?? []), path]);
+      for (const [submodule, paths] of bySubmodule) {
+        const grants = paths.filter(path =>
+          /(^|\/)(settings(\.local)?\.json|\.mcp\.json|mcp\.json|hooks\.json|config\.toml|opencode\.jsonc?)$/.test(
+            path,
+          ),
+        );
+        const shown = (grants.length ? grants : paths).slice(0, 3).join(', ');
+        const more = paths.length > 3 ? ` and ${paths.length - 3} more` : '';
+        report({
+          message: `${paths.length === 1 ? `${paths[0]} links` : `${shown}${more} link`} into git submodule ${submodule}, which is not checked out, so the scanner did not read ${paths.length === 1 ? 'it' : 'them'}.`,
+          location: { file: grants[0] ?? paths[0]!, line: 1 },
+          subject: `submodule:${submodule}`,
+          severity: grants.length ? 'high' : 'low',
+          fix: 'Check out submodules before the scan (actions/checkout with submodules: true), or scan the submodule on its own.',
+        });
+      }
       for (const item of project.unparsed)
         report({
           message: `${item.path} could not be parsed (${item.error}), so nothing in it was judged.`,
