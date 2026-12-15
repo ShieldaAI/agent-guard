@@ -75,10 +75,30 @@ export function withoutComments(text: string): string {
     at = close + 2;
   }
   out += text.slice(at);
-  return out
-    .split('\n')
-    .map(line => (/^\s*(\/\/|#(\s|$)|\*(\s|$|\/))/.test(line) ? '' : line))
-    .join('\n');
+  const lines = out.split('\n').map(line => (/^\s*(\/\/|#(\s|$)|\*(\s|$|\/))/.test(line) ? '' : line));
+  // A Python docstring ("Exit codes: 0=allow, 2=block") is a comment too, but only where a docstring
+  // goes: first in the file, or right after a line that ends with `:` (def, class). A triple-quoted
+  // string anywhere else, such as an argument to print, is output and kept.
+  let previous = '';
+  for (let i = 0; i < lines.length; i += 1) {
+    const quote = /^\s*[rRuU]?("""|''')/.exec(lines[i]!)?.[1];
+    if (quote && (previous === '' || /:\s*$/.test(previous))) {
+      let end = i;
+      const rest = lines[i]!.slice(lines[i]!.indexOf(quote) + 3);
+      if (!rest.includes(quote)) {
+        end = i + 1;
+        while (end < lines.length && !lines[end]!.includes(quote)) end += 1;
+      }
+      // Unclosed, or followed by code on its closing line: keep it.
+      if (end < lines.length && lines[end]!.slice(lines[end]!.lastIndexOf(quote) + 3).trim() === '') {
+        for (let j = i; j <= end; j += 1) lines[j] = '';
+        i = end;
+        continue;
+      }
+    }
+    if (lines[i]!.trim() !== '' && !/^#!/.test(lines[i]!)) previous = lines[i]!;
+  }
+  return lines.join('\n');
 }
 
 function mayApprove(text: string): boolean {
@@ -126,6 +146,41 @@ const BUILTINS =
 /** Inline code that reaches the network or starts other programs. */
 const INLINE_REACH =
   /https?:\/\/|`|\b(urllib|requests|httpx|aiohttp|http\.client|socket|fetch|XMLHttpRequest|WebSocket|net|https?|dgram|tls|dns|curl|wget|subprocess|os\.(system|popen|exec\w*|spawn\w*)|child_process|exec(Sync|File)?|spawn(Sync)?|system|popen|eval|Function|__import__|importlib|compile|pty|ctypes|require\s*\(\s*\w|import\s*\(\s*\w|Net::|open-uri|URI\.open|LWP|HTTP::|IO\.popen|Deno|Bun)\b/;
+
+/** A word that starts with the project or plugin folder: resolved, not dynamic. */
+const PROJECT_VARIABLE = /^\$(\{CLAUDE_(PROJECT_DIR|PLUGIN_ROOT)(:?-[^}]*)?\}|CLAUDE_(PROJECT_DIR|PLUGIN_ROOT)\b)/;
+/** An argument that can be put in place of `$1` without changing how the script splits it. */
+const PLAIN_ARGUMENT = /^(\$\{?CLAUDE_(PROJECT_DIR|PLUGIN_ROOT)\}?)?[\w@%+=:,./-]*$/;
+
+/**
+ * A wrapper script with the hook's fixed arguments put in place of its positional parameters, so
+ * `SCRIPT="$1"; exec python3 "$SCRIPT"` reads the script the hook names. Only before the first
+ * `shift` or `set --`, which renumber them; a variable only when it is assigned once, from a
+ * parameter. Anything else stays as written, and so dynamic.
+ */
+export function bindArgs(text: string, args: readonly string[]): string {
+  if (!args.length || !args.every(arg => arg !== '' && PLAIN_ARGUMENT.test(arg))) return text;
+  const cut = text.search(/(^|[\s;&|(])(shift|set\s+--)(?=[\s;&|)]|$)/m);
+  const head = cut < 0 ? text : text.slice(0, cut);
+  const tail = cut < 0 ? '' : text.slice(cut);
+  const param = (n: string) => args[Number(n) - 1];
+  const named = new Map<string, string>();
+  for (const match of head.matchAll(
+    /(?:^|[\s;&|])(?:local\s+|readonly\s+|declare\s+)?([A-Za-z_]\w*)=("?)\$\{?([1-9])\}?\2(?=[\s;&|]|$)/gm,
+  )) {
+    const [, name, , n] = match;
+    const value = param(n!);
+    const assigned = text.match(new RegExp(`(^|[^\\w$])${name}\\+?=`, 'gm'))?.length ?? 0;
+    const setOtherwise = new RegExp(
+      `\\b(read|for|getopts|mapfile|readarray|unset|printf\\s+-v|declare\\s+-n|local\\s+-n)\\b[^\\n;]*\\b${name}\\b`,
+    ).test(text);
+    if (value !== undefined && assigned === 1 && !setOtherwise) named.set(name!, value);
+  }
+  const byName = (part: string) =>
+    part.replace(/\$([A-Za-z_]\w*)(?!\w)|\$\{([A-Za-z_]\w*)\}/g, (all, a, b) => named.get(a ?? b) ?? all);
+  const byNumber = (part: string) => part.replace(/\$([1-9])|\$\{([1-9])\}/g, (all, a, b) => param(a ?? b) ?? all);
+  return byNumber(byName(head)) + byName(tail);
+}
 
 /** A repository path from a hook's command, with `$CLAUDE_PROJECT_DIR` and `${CLAUDE_PLUGIN_ROOT}` resolved. */
 function repoPath(word: string, projectDir: string, pluginRoot: string, fromProject = false): string | undefined {
@@ -207,7 +262,7 @@ export function judgeHook(
       const target = INTERPRETERS.has(call.name)
         ? call.args.some(arg => arg.text === '-m')
           ? undefined
-          : call.args.find(arg => !arg.text.startsWith('-') && /[/.]/.test(arg.text))?.text
+          : call.args.find(arg => !arg.redirect && !arg.text.startsWith('-') && /[/.]/.test(arg.text))?.text
         : call.head.includes('/') || call.head.startsWith('$CLAUDE') || call.head.startsWith('${CLAUDE')
           ? call.head
           : undefined;
@@ -240,6 +295,17 @@ export function judgeHook(
           if (depth < 2) visit(call.args[flag + 1]?.text ?? '', depth + 1);
           else found = 'network';
         } else found = INLINE_REACH.test(code) || PIPE_TO_SHELL.test(code) ? 'network' : 'project';
+      } else if (
+        INTERPRETERS.has(call.name) &&
+        !inline &&
+        target === undefined &&
+        !call.args.some(arg => arg.text === '-m') &&
+        call.args.find(arg => !arg.redirect && !arg.text.startsWith('-'))?.dynamic &&
+        !PROJECT_VARIABLE.test(call.args.find(arg => !arg.redirect && !arg.text.startsWith('-'))!.text)
+      ) {
+        // An interpreter given a script the scan cannot name (`python3 "$SCRIPT"`): unknown.
+        found = 'network';
+        readable = false;
       } else if (call.dynamic && !projectPath) {
         found = 'network';
         readable = false;
@@ -251,7 +317,18 @@ export function judgeHook(
         shown = path!;
         if (/\.(sh|bash|zsh)$/.test(path!) || /^#!.*\b(ba|z)?sh\b/.test(text)) {
           const before = reach;
-          visit(text, depth + 1, path!.split('/').slice(0, -1).join('/'));
+          // The arguments the hook passes the script (`bash run.sh guard.py`, `./run.sh guard.py`).
+          const given = INTERPRETERS.has(call.name)
+            ? call.args.slice(call.args.findIndex(arg => arg.text === target) + 1).filter(arg => !arg.redirect)
+            : call.args.filter(arg => !arg.redirect);
+          visit(
+            bindArgs(
+              text,
+              given.every(arg => !arg.dynamic || PROJECT_VARIABLE.test(arg.text)) ? given.map(arg => arg.text) : [],
+            ),
+            depth + 1,
+            path!.split('/').slice(0, -1).join('/'),
+          );
           if (reach === 'network' && before !== 'network' && scriptPipeToShell(path!, text) < 0) reach = before;
         }
       } else if (target !== undefined && !inline && path === undefined) {

@@ -14,6 +14,8 @@ export interface Word {
   readonly dynamic: boolean;
   /** Dynamic and not inside double quotes: the shell may split it into several arguments. */
   readonly splits: boolean;
+  /** The file of a redirection (`> out`, `&>/dev/null`, `< in`): not an argument the program reads. */
+  readonly redirect?: true;
 }
 
 const MAX_SCRIPT = 200_000;
@@ -79,6 +81,7 @@ export function commands(script: string, vars: ReadonlyMap<string, string> = new
   let inWord = false;
   let dynamic = false;
   let splits = false;
+  let redirect = false;
   // The index of the parenthesis that closes the one at `open`.
   const closing = (open: number): number => {
     let depth = 0;
@@ -89,7 +92,10 @@ export function commands(script: string, vars: ReadonlyMap<string, string> = new
     return text.length - 1;
   };
   const endWord = () => {
-    if (inWord) command.push({ text: word, dynamic, splits });
+    if (inWord) {
+      command.push({ text: word, dynamic, splits, ...(redirect ? { redirect: true as const } : {}) });
+      redirect = false;
+    }
     word = '';
     inWord = false;
     dynamic = false;
@@ -97,6 +103,7 @@ export function commands(script: string, vars: ReadonlyMap<string, string> = new
   };
   const endCommand = () => {
     endWord();
+    redirect = false;
     if (command.length) {
       // `NAME=value` alone sets a shell variable later commands can expand.
       const assigns = command.every(item => /^[A-Za-z_][A-Za-z0-9_]*=/.test(item.text) && !item.dynamic);
@@ -195,6 +202,11 @@ export function commands(script: string, vars: ReadonlyMap<string, string> = new
     } else if (/[\s]/.test(char)) {
       if (char === '\n') endCommand();
       else endWord();
+    } else if (char === '&' && text[i + 1] === '>') {
+      // `&>out` and `&>>out` send both outputs to a file: a redirection, not `&` and a new command.
+      endWord();
+      while (text[i + 1] === '>') i += 1;
+      redirect = true;
     } else if (/[;&|(){}]/.test(char) && !(char === '{' && inWord) && !(char === '}' && inWord)) {
       endCommand();
     } else if (char === '<' || char === '>') {
@@ -206,6 +218,7 @@ export function commands(script: string, vars: ReadonlyMap<string, string> = new
       while (text[i + 1] === '>' || text[i + 1] === '&' || text[i + 1] === '<') i += 1;
       // `>&2`, `2>&1`, `>&-`: a descriptor, not a file name.
       if (text[i] === '&') while (/[0-9-]/.test(text[i + 1] ?? '')) i += 1;
+      else redirect = true;
     } else {
       word += char;
       inWord = true;

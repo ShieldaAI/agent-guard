@@ -263,9 +263,10 @@ export const GOVERNANCE_RULES: readonly Rule[] = [
           fix: 'Check this capability by hand. If the value is valid, report it so the scanner can model it.',
         });
       // An MCP server the scanner cannot identify, whose tools run without asking: what they do is
-      // unknown, so it is reported at high (unknown is never treated as safe). One tool allowed by
-      // name (`mcp__notes__get_note`) is what this scanner tells people to write instead of a whole
-      // server: medium, or low when the name says it only reads.
+      // unknown, and unknown is never treated as safe. A whole server is medium, as a known server
+      // that writes or sends data out is under PERM-002: not knowing a server is not worse than
+      // knowing it is dangerous. One tool allowed by name (`mcp__notes__get_note`) is what this
+      // scanner tells people to write instead: medium, or low when the name says it only reads.
       const seen = new Set<string>();
       for (const agent of project.agents)
         for (const grant of agent.grants)
@@ -286,7 +287,7 @@ export const GOVERNANCE_RULES: readonly Rule[] = [
               agent,
               severity: (() => {
                 const named = /^mcp__.+?__([A-Za-z0-9_.-]+)$/.exec(grant.via)?.[1];
-                return named === undefined ? 'high' : READ_ONLY_TOOL.test(named) ? 'low' : 'medium';
+                return named !== undefined && READ_ONLY_TOOL.test(named) ? 'low' : 'medium';
               })(),
               confidence: 'high',
               fix: 'Keep this server behind approval, or declare what it can do in .agc.yaml (mcp_servers).',
@@ -378,7 +379,7 @@ export const GOVERNANCE_RULES: readonly Rule[] = [
           message: `${item.path} could not be parsed (${item.error}), so nothing in it was judged.`,
           location: { file: item.path, line: 1 },
           subject: `unparsed:${item.path}`,
-          severity: severityOf(item.path),
+          severity: item.quiet ? 'medium' : severityOf(item.path),
           fix: 'Fix the file: valid JSON, YAML or TOML, no duplicate keys, no more than 50 YAML aliases.',
         });
       for (const path of project.caseVariants)

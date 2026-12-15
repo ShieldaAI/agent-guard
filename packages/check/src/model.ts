@@ -47,6 +47,7 @@ import {
   type PluginSource,
 } from './formats.js';
 import { MANAGED_DIR } from './user.js';
+import { AGENT_MENTION } from './shell.js';
 import {
   isAgenticWorkflow,
   parseAgenticLockAlone,
@@ -57,6 +58,7 @@ import {
   parseOpenCode,
 } from './agents.js';
 import {
+  AGENT_ACTION_TEXT,
   isAgenticLock,
   parseWorkflow,
   PUBLISHING_SCOPES,
@@ -140,8 +142,11 @@ export interface Project {
   /** Agent configuration inside a folder the walk skips: not read. */
   readonly skippedConfig: readonly string[];
   readonly truncated: boolean;
-  /** Agent definitions whose settings could not be parsed (invalid front matter or YAML). */
-  readonly unparsed: readonly { readonly path: string; readonly error: string }[];
+  /**
+   * Agent definitions whose settings could not be parsed (invalid front matter or YAML). For a
+   * workflow, `quiet` says the file names no agent and broke with a plain syntax error.
+   */
+  readonly unparsed: readonly { readonly path: string; readonly error: string; readonly quiet?: true }[];
   /** gh-aw lock files judged from their source, with both texts (to catch a lock edited alone). */
   readonly compiledLocks: readonly { readonly lock: string; readonly lockText: string; readonly sourceText: string }[];
   /** `allowed-tools` from skills and commands: tools that run without asking while one is active. */
@@ -548,7 +553,7 @@ export function buildProject(
   /** Plugins whose hook file could not be read: they may run any command. */
   const pluginUnknownHooks = new Map<string, Location>();
   const cursorCli: TextFile[] = [];
-  const unparsed: { path: string; error: string }[] = [];
+  const unparsed: { path: string; error: string; quiet?: true }[] = [];
   const compiledLocks: { lock: string; lockText: string; sourceText: string }[] = [];
   /** The first VS Code and Cursor MCP files: the IDE agent exists even when they list no server. */
   const ideFiles: { vscode?: string; cursor?: string } = {};
@@ -560,7 +565,20 @@ export function buildProject(
     const message = error instanceof Error ? error.message.split('\n')[0]! : String(error);
     errors.push({ file, message });
     if (file && isConfigPath(file, inputs) && !unparsed.some(item => item.path === file))
-      unparsed.push({ path: file, error: message });
+      unparsed.push({ path: file, error: message, ...(quietWorkflow(file, message) ? { quiet: true as const } : {}) });
+  };
+  // A workflow GitHub cannot parse either never runs. One that names no agent and broke with a
+  // plain syntax error is reported lower. Too many aliases is how a file is broken on purpose, and
+  // GitHub's parser may still accept it, so that error stays at full severity.
+  const quietWorkflow = (file: string, message: string) => {
+    if (!/^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) || /alias/i.test(message)) return false;
+    const text = inputs.find(input => input.path === file)?.text;
+    return (
+      text !== undefined &&
+      !AGENT_MENTION.test(text) &&
+      !AGENT_ACTION_TEXT.test(text) &&
+      !/anthropic|openai|\bmcp\b|agent/i.test(text)
+    );
   };
 
   const extraPaths = new Set(extraFiles.map(file => file.path));
