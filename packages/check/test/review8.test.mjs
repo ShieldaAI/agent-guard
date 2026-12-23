@@ -288,16 +288,18 @@ test('a gh-aw lock is explained by front matter only, not by prose', () => {
   assert.ok(!findingsFor(genuine, 'AGC-CFG-001').some(item => item.message.includes('edited by hand')));
 });
 
-test('unknown MCP servers that run without asking are high', () => {
+test('unknown MCP servers that run without asking are reported (medium, as a known server that writes)', () => {
   const local = scanFiles({
     '.mcp.json': JSON.stringify({ mcpServers: { tools: { command: 'node', args: ['./tools/server.js'] } } }),
     '.claude/settings.json': settings({ allow: ['mcp__tools'] }, { enableAllProjectMcpServers: true }),
   });
-  assert.ok(findingsFor(local, 'AGC-CFG-001').some(item => item.severity === 'high' && item.message.includes('tools')));
+  assert.ok(
+    findingsFor(local, 'AGC-CFG-001').some(item => item.severity === 'medium' && item.message.includes('tools')),
+  );
   const gemini = scanFiles({
     '.gemini/settings.json': JSON.stringify({ mcpServers: { x: { command: 'node', args: ['s.js'], trust: true } } }),
   });
-  assert.ok(findingsFor(gemini, 'AGC-CFG-001').some(item => item.severity === 'high'));
+  assert.ok(findingsFor(gemini, 'AGC-CFG-001').some(item => item.severity === 'medium'));
   const codex = scanFiles({
     '.codex/config.toml':
       'approval_policy = "never"\nsandbox_mode = "workspace-write"\n[sandbox_workspace_write]\nnetwork_access = true\n',

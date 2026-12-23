@@ -13,7 +13,7 @@ It has two parts, and you can use either one alone.
 | You need | Nothing installed: `npx` or a GitHub Action. No account, no network calls. | Code changes in your agent: Node.js 22+, or any language over HTTP (preview) |
 | Typical user | A platform or security team reviewing what agents in their repositories are allowed to do | A team building an agent product or an internal agent |
 
-Open source under Apache-2.0. Current version: 1.9.0. No package has known production users yet,
+Open source under Apache-2.0. Current version: 1.10.0. No package has known production users yet,
 so pin exact versions.
 
 ## Why
@@ -34,7 +34,7 @@ recipient you did not list, reuse an approval or spend past its budget.
 Run it in any repository:
 
 ```sh
-npx @shieldaai/agent-guard-check@1.9.0
+npx @shieldaai/agent-guard-check@1.10.0
 ```
 
 Or on every pull request:
@@ -196,10 +196,10 @@ and maturity are in the [package guide](docs/package-guide.md#maturity).
 
 | Goal | Command or link |
 | --- | --- |
-| Scan the current repository | `npx @shieldaai/agent-guard-check@1.9.0` |
+| Scan the current repository | `npx @shieldaai/agent-guard-check@1.10.0` |
 | Gate pull requests on GitHub | `uses: ShieldaAI/agent-guard-check-action@v1` |
-| Show only what a branch made worse | `npx @shieldaai/agent-guard-check@1.9.0 --base origin/main` |
-| Propose safe fixes | `npx @shieldaai/agent-guard-check@1.9.0 --fix-dry-run` |
+| Show only what a branch made worse | `npx @shieldaai/agent-guard-check@1.10.0 --base origin/main` |
+| Propose safe fixes | `npx @shieldaai/agent-guard-check@1.10.0 --fix-dry-run` |
 | Add the guard to a Node.js agent | `npm install @shieldaai/agent-guard @shieldaai/agent-guard-adapters`, then [connect your model](docs/guides/integrations.md) |
 | Add the guard to a Python agent | `pip install shieldaai-agent-guard`, then [the client README](clients/python/README.md) |
 | Build and test from source (Node.js 22.13+) | `npm ci --ignore-scripts && npm run check` ([contributing](CONTRIBUTING.md)) |

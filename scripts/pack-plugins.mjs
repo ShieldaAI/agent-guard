@@ -30,6 +30,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 export const PLUGIN = 'plugins/agent-guard-check';
+// The skills-only plugin has its own SKILL.md: it names only what that plugin ships, so no MCP tools.
+export const SKILL_PLUGIN = 'plugins/agent-guard-check-skill';
 
 function walk(dir, base = dir) {
   const out = [];
@@ -87,7 +89,10 @@ function main() {
         mkdirSync(join(stage, file, '..'), { recursive: true });
         if (file === 'README.md')
           writeFileSync(join(stage, file), readmeFor(kind, readFileSync(join(ROOT, PLUGIN, file), 'utf8')));
-        else cpSync(join(ROOT, PLUGIN, file), join(stage, file));
+        else {
+          const source = kind === 'openai-skills' && file.endsWith('/SKILL.md') ? SKILL_PLUGIN : PLUGIN;
+          cpSync(join(ROOT, source, file), join(stage, file));
+        }
       }
       const zip = join(outDir, `agent-guard-check-${version}-${kind}.zip`);
       if (existsSync(zip)) rmSync(zip);

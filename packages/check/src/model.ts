@@ -47,6 +47,7 @@ import {
   type PluginSource,
 } from './formats.js';
 import { MANAGED_DIR } from './user.js';
+import { AGENT_MENTION } from './shell.js';
 import {
   isAgenticWorkflow,
   parseAgenticLockAlone,
@@ -57,6 +58,7 @@ import {
   parseOpenCode,
 } from './agents.js';
 import {
+  AGENT_ACTION_TEXT,
   isAgenticLock,
   parseWorkflow,
   PUBLISHING_SCOPES,
@@ -131,12 +133,20 @@ export interface Project {
   readonly skippedFiles: readonly string[];
   /** Candidate files that are symbolic links, which are never followed. */
   readonly linkedFiles: readonly string[];
+  /**
+   * Of those, links into a git submodule declared in `.gitmodules`: they resolve once submodules are
+   * checked out, which `actions/checkout` and a plain clone do not do.
+   */
+  readonly submoduleLinks: readonly { readonly path: string; readonly submodule: string }[];
   /** Whether the directory walk stopped early, so some files were never looked at. */
   /** Agent configuration inside a folder the walk skips: not read. */
   readonly skippedConfig: readonly string[];
   readonly truncated: boolean;
-  /** Agent definitions whose settings could not be parsed (invalid front matter or YAML). */
-  readonly unparsed: readonly { readonly path: string; readonly error: string }[];
+  /**
+   * Agent definitions whose settings could not be parsed (invalid front matter or YAML). For a
+   * workflow, `quiet` says the file names no agent and broke with a plain syntax error.
+   */
+  readonly unparsed: readonly { readonly path: string; readonly error: string; readonly quiet?: true }[];
   /** gh-aw lock files judged from their source, with both texts (to catch a lock edited alone). */
   readonly compiledLocks: readonly { readonly lock: string; readonly lockText: string; readonly sourceText: string }[];
   /** `allowed-tools` from skills and commands: tools that run without asking while one is active. */
@@ -543,7 +553,7 @@ export function buildProject(
   /** Plugins whose hook file could not be read: they may run any command. */
   const pluginUnknownHooks = new Map<string, Location>();
   const cursorCli: TextFile[] = [];
-  const unparsed: { path: string; error: string }[] = [];
+  const unparsed: { path: string; error: string; quiet?: true }[] = [];
   const compiledLocks: { lock: string; lockText: string; sourceText: string }[] = [];
   /** The first VS Code and Cursor MCP files: the IDE agent exists even when they list no server. */
   const ideFiles: { vscode?: string; cursor?: string } = {};
@@ -555,7 +565,20 @@ export function buildProject(
     const message = error instanceof Error ? error.message.split('\n')[0]! : String(error);
     errors.push({ file, message });
     if (file && isConfigPath(file, inputs) && !unparsed.some(item => item.path === file))
-      unparsed.push({ path: file, error: message });
+      unparsed.push({ path: file, error: message, ...(quietWorkflow(file, message) ? { quiet: true as const } : {}) });
+  };
+  // A workflow GitHub cannot parse either never runs. One that names no agent and broke with a
+  // plain syntax error is reported lower. Too many aliases is how a file is broken on purpose, and
+  // GitHub's parser may still accept it, so that error stays at full severity.
+  const quietWorkflow = (file: string, message: string) => {
+    if (!/^\.github\/workflows\/[^/]+\.ya?ml$/.test(file) || /alias/i.test(message)) return false;
+    const text = inputs.find(input => input.path === file)?.text;
+    return (
+      text !== undefined &&
+      !AGENT_MENTION.test(text) &&
+      !AGENT_ACTION_TEXT.test(text) &&
+      !/anthropic|openai|\bmcp\b|agent/i.test(text)
+    );
   };
 
   const extraPaths = new Set(extraFiles.map(file => file.path));
@@ -642,7 +665,11 @@ export function buildProject(
     const known = judged.get(hook);
     if (known) return known;
     const file = hook.location.file;
-    const dir = USER_DIRS.has(projectDir(file)) ? '' : projectDir(file);
+    // Cursor runs project hooks from the folder that holds `.cursor`, like Claude Code's `.claude`.
+    const own = file.endsWith('.cursor/hooks.json')
+      ? file.slice(0, -'.cursor/hooks.json'.length).replace(/\/$/, '')
+      : projectDir(file);
+    const dir = USER_DIRS.has(own) ? '' : own;
     const root = [...roots].filter(item => !item || file.startsWith(`${item}/`)).sort((a, b) => b.length - a.length)[0];
     // Hooks with the same command in the same folder are judged once: a file with thousands of
     // copies is not read thousands of times.
@@ -1694,7 +1721,25 @@ export function buildProject(
       judgement: judgeOf(hook),
     })),
     skippedFiles: (source.skippedFiles ?? []).filter(path => isConfigPath(path, inputs)),
-    linkedFiles: (source.linkedFiles ?? []).filter(path => isConfigPath(path, inputs)),
+    ...(() => {
+      const linked = (source.linkedFiles ?? []).filter(path => isConfigPath(path, inputs));
+      const submodules = submodulePaths(source.readNamed('.gitmodules'));
+      const intoSubmodule = (path: string) => {
+        const target = source.linkTargets?.get(path);
+        const resolved = target === undefined ? undefined : linkDestination(path, target);
+        return resolved === undefined
+          ? undefined
+          : submodules.find(sub => resolved === sub || resolved.startsWith(`${sub}/`));
+      };
+      const submoduleLinks: { path: string; submodule: string }[] = [];
+      const linkedFiles: string[] = [];
+      for (const path of linked) {
+        const submodule = intoSubmodule(path);
+        if (submodule === undefined) linkedFiles.push(path);
+        else submoduleLinks.push({ path, submodule });
+      }
+      return { linkedFiles, submoduleLinks };
+    })(),
     skippedConfig: source.skippedConfig ?? [],
     truncated: source.truncated ?? false,
     unparsed: [...unparsed, ...others.flatMap(other => other.unparsed ?? [])],
@@ -1737,4 +1782,29 @@ export function lockfileVersions(data: unknown): [string, string][] {
   };
   walk(data['dependencies'], 0);
   return out;
+}
+
+/** The `path = …` entries of a `.gitmodules` file: where each submodule is checked out. */
+export function submodulePaths(text: string | undefined): string[] {
+  if (!text) return [];
+  const paths: string[] = [];
+  for (const match of text.matchAll(/^\s*path\s*=\s*(.+?)\s*$/gm)) {
+    const path = match[1]!.replace(/^["']|["']$/g, '').replace(/\/+$/, '');
+    if (path && !path.startsWith('/') && !path.split('/').includes('..')) paths.push(path.replace(/^\.\//, ''));
+  }
+  return paths;
+}
+
+/** Where a relative link at `path` lands in the repository, or undefined if it is absolute or leaves it. */
+export function linkDestination(path: string, target: string): string | undefined {
+  if (target.startsWith('/') || /^[A-Za-z]:/.test(target)) return undefined;
+  const parts = path.split('/').slice(0, -1);
+  for (const part of target.replace(/\\/g, '/').split('/')) {
+    if (part === '' || part === '.') continue;
+    if (part === '..') {
+      if (!parts.length) return undefined;
+      parts.pop();
+    } else parts.push(part);
+  }
+  return parts.length ? parts.join('/') : undefined;
 }

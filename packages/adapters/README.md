@@ -260,8 +260,8 @@ the guard can decide while the caller runs the tool. `agent-guard-decide` serves
 from a JSON configuration, and `DecisionService` does it in process:
 
 ```sh
-export AGENT_GUARD_ADMIN_TOKEN="$(npx -y -p @shieldaai/agent-guard-adapters@1.9.0 agent-guard-decide --new-token)"
-npx -y -p @shieldaai/agent-guard-adapters@1.9.0 agent-guard-decide --config decide.json
+export AGENT_GUARD_ADMIN_TOKEN="$(npx -y -p @shieldaai/agent-guard-adapters@1.10.0 agent-guard-decide --new-token)"
+npx -y -p @shieldaai/agent-guard-adapters@1.10.0 agent-guard-decide --config decide.json
 ```
 
 ```js

@@ -8,7 +8,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node
 import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
-import { archives, PLUGIN, readmeFor } from './pack-plugins.mjs';
+import { archives, PLUGIN, readmeFor, SKILL_PLUGIN } from './pack-plugins.mjs';
 import {
   npxArgs,
   npxCli,
@@ -335,7 +335,8 @@ test('the scanner package pins every dependency exactly, and they have none of t
 
 // Anthropic's directory takes no local code from organizations that are not Verified: no local MCP
 // server, no scripts, only Markdown, text, JSON, YAML and PNG/JPEG/GIF/WebP/ICO files. This folder
-// is the skills-only plugin submitted there; it mirrors the full plugin so the two never drift.
+// is the skills-only plugin submitted there; it mirrors the full plugin so the two never drift, except
+// for SKILL.md, which must not send the agent to MCP tools this plugin does not have.
 test('the directory folder is the skills-only mirror of the plugin', () => {
   const SKILL_DIR = join(ROOT, 'plugins/agent-guard-check-skill');
   const mirror = walk(SKILL_DIR)
@@ -349,7 +350,7 @@ test('the directory folder is the skills-only mirror of the plugin', () => {
     'assets/logo.png',
     'skills/agent-guard-check/SKILL.md',
   ]);
-  for (const file of ['skills/agent-guard-check/SKILL.md', 'PRIVACY.md', 'LICENSE', 'assets/logo.png'])
+  for (const file of ['PRIVACY.md', 'LICENSE', 'assets/logo.png'])
     assert.ok(
       readFileSync(join(SKILL_DIR, file)).equals(readFileSync(join(DIR, file))),
       `${file} differs from the plugin's`,
@@ -365,4 +366,22 @@ test('the directory folder is the skills-only mirror of the plugin', () => {
   assert.equal(manifest.mcpServers, undefined);
   assert.equal(manifest.hooks, undefined);
   assert.match(manifest.privacyPolicyUrl, /plugins\/agent-guard-check-skill\/PRIVACY\.md$/);
+});
+
+test('the skills-only SKILL.md names only what that plugin ships', () => {
+  const text = read(`${SKILL_PLUGIN}/skills/agent-guard-check/SKILL.md`);
+  assert.deepEqual(parseYaml(text.split('---')[1]), skill, 'same name and description as the full skill');
+  assert.doesNotMatch(text, /scan_agent_config|check_agent_config_change|explain_agent_rule|MCP tools/);
+  assert.doesNotMatch(text, /<!--/, 'no hidden text');
+  const pins = [...text.matchAll(/agent-guard-check@(\d+\.\d+\.\d+[\w.-]*)/g)].map(match => match[1]);
+  assert.ok(pins.length > 0);
+  for (const pin of pins) assert.equal(pin, version);
+  assert.match(text, /get\s+their agreement/, 'the user agrees to the download before the first run');
+  assert.doesNotMatch(text, /`--fix` applies|run `?--fix`? /);
+  // Directory policy: documentation, troubleshooting and at least three example prompts.
+  const readme = read(`${SKILL_PLUGIN}/README.md`);
+  assert.doesNotMatch(readme, /<!--|MCP server with/);
+  assert.match(readme, /^## Troubleshooting$/m);
+  const examples = readme.split('## Try it')[1].split('\n## ')[0];
+  assert.ok((examples.match(/^- "/gm) ?? []).length >= 3);
 });

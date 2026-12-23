@@ -43,6 +43,30 @@ function where(finding: Finding): string {
   return `${finding.location.file}:${finding.location.line}`;
 }
 
+/**
+ * Findings that say the same thing in several files (the same `allowed-tools: Bash` in fifty
+ * skills) as one entry with its other places. Only text reports group; JSON and SARIF keep one
+ * result per place, and every finding still counts and gates on its own.
+ */
+export function groupFindings(findings: readonly Finding[]): { finding: Finding; also: Finding[] }[] {
+  const groups = new Map<string, { finding: Finding; also: Finding[] }>();
+  for (const finding of findings) {
+    const key = `${finding.ruleId}\0${finding.severity}\0${finding.confidence}\0${finding.message}\0${finding.fix ?? ''}`;
+    const group = groups.get(key);
+    if (group) group.also.push(finding);
+    else groups.set(key, { finding, also: [] });
+  }
+  return [...groups.values()];
+}
+
+/** Where a group of findings is: the first place, then how many more and the first few of them. */
+function whereAll(group: { finding: Finding; also: readonly Finding[] }): string {
+  if (!group.also.length) return where(group.finding);
+  const files = [...new Set(group.also.map(item => item.location.file))];
+  const shown = files.slice(0, 3).join(', ');
+  return `${where(group.finding)} and ${group.also.length} more (${shown}${files.length > 3 ? ', …' : ''})`;
+}
+
 const order = (item: string) => {
   const at = (CAPABILITIES as readonly string[]).indexOf(item);
   return at < 0 ? CAPABILITIES.length : at;
@@ -214,9 +238,10 @@ export function formatText(result: ScanResult, diff?: ScanDiff): string {
   if (shown.length) {
     out.push('');
     out.push(diff ? 'New findings:' : 'Findings:');
-    for (const finding of shown) {
+    for (const group of groupFindings(shown)) {
+      const { finding } = group;
       const confidence = finding.confidence === 'low' ? ' (low confidence)' : '';
-      out.push(`  ${finding.severity.toUpperCase().padEnd(8)} ${finding.ruleId}  ${where(finding)}${confidence}`);
+      out.push(`  ${finding.severity.toUpperCase().padEnd(8)} ${finding.ruleId}  ${whereAll(group)}${confidence}`);
       out.push(`           ${finding.message}`);
       if (finding.fix) out.push(`           Fix: ${finding.fix}`);
     }
@@ -292,10 +317,12 @@ export function formatMarkdown(result: ScanResult, diff?: ScanDiff): string {
   }
   if (shown.length) {
     out.push('', '| | Rule | Where | Finding | Fix |', '| --- | --- | --- | --- | --- |');
-    for (const finding of shown)
+    for (const group of groupFindings(shown)) {
+      const { finding } = group;
       out.push(
-        `| ${ICON[finding.severity]} ${finding.severity} | ${escapeMd(finding.ruleId)} | ${escapeMd(where(finding))} | ${escapeMd(finding.message)}${finding.confidence === 'low' ? ' _(low confidence)_' : ''} | ${escapeMd(finding.fix ?? '')} |`,
+        `| ${ICON[finding.severity]} ${finding.severity} | ${escapeMd(finding.ruleId)} | ${escapeMd(whereAll(group))} | ${escapeMd(finding.message)}${finding.confidence === 'low' ? ' _(low confidence)_' : ''} | ${escapeMd(finding.fix ?? '')} |`,
       );
+    }
   }
   if (diff?.resolved.length) out.push('', `Resolved by this change: ${diff.resolved.length} finding(s).`);
   if (result.errors.length)

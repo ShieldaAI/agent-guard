@@ -4,6 +4,7 @@ import {
   serverKey,
   PIPE_TO_SHELL,
   REMOTE_FETCH,
+  scriptPipeToShell,
   agentServers,
   hooks,
   rule,
@@ -190,11 +191,11 @@ export const SUPPLY_CHAIN_RULES: readonly Rule[] = [
             fix: 'Vendor the script into the repo, or download it, verify a checksum, then run it.',
           });
       for (const file of project.scripts) {
-        const match = PIPE_TO_SHELL.exec(file.text);
-        if (match)
+        const index = scriptPipeToShell(file.path, file.text);
+        if (index >= 0)
           report({
             message: 'A skill or hook script pipes a download into a shell.',
-            location: { file: file.path, line: lineAt(file.text, match.index) },
+            location: { file: file.path, line: lineAt(file.text, index) },
             subject: 'script',
             fix: 'Vendor the script, or verify a checksum before running it.',
           });
@@ -207,7 +208,8 @@ export const SUPPLY_CHAIN_RULES: readonly Rule[] = [
         const paragraph = file.text.slice(Math.max(0, file.text.lastIndexOf('\n\n', match.index)), match.index);
         const headingAt = file.text.lastIndexOf('\n#', match.index);
         const heading = file.text.slice(headingAt + 1, file.text.indexOf('\n', headingAt + 1));
-        const negation = /\b(never|do not|don't|avoid|must not|dangerous)\b/i;
+        const negation =
+          /\b(never|do not|don't|avoid|must not|dangerous|nothing (runs|executes|pipes)|forbid\w*|prohibit\w*|disallow\w*|not allowed|red flags?|flagged)\b/i;
         if (
           negation.test(paragraph) ||
           (headingAt >= 0 && negation.test(heading)) ||

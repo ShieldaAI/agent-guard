@@ -75,6 +75,9 @@ class FilteredSource implements FileSource {
   get linkedFiles(): readonly string[] {
     return (this.base.linkedFiles ?? []).filter(this.keep);
   }
+  get linkTargets(): ReadonlyMap<string, string> {
+    return this.base.linkTargets ?? new Map();
+  }
   get skippedConfig(): readonly string[] {
     return (this.base.skippedConfig ?? []).filter(this.keep);
   }
