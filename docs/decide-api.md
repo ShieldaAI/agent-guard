@@ -28,8 +28,8 @@ HTTP client. In Node.js you can also use `DecisionService` in process
 ## Run it
 
 ```sh
-export AGENT_GUARD_ADMIN_TOKEN="$(npx -y -p @shieldaai/agent-guard-adapters@1.9.0 agent-guard-decide --new-token)"
-npx -y -p @shieldaai/agent-guard-adapters@1.9.0 agent-guard-decide --config decide.json --port 8787
+export AGENT_GUARD_ADMIN_TOKEN="$(npx -y -p @shieldaai/agent-guard-adapters@1.10.0 agent-guard-decide --new-token)"
+npx -y -p @shieldaai/agent-guard-adapters@1.10.0 agent-guard-decide --config decide.json --port 8787
 ```
 
 | Option | |
@@ -47,7 +47,7 @@ callers get `UNAUTHENTICATED` until your backend creates new ones.
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/ShieldaAI/agent-guard/v1.9.0/schemas/agent-guard-decide-config-v1.schema.json",
+  "$schema": "https://raw.githubusercontent.com/ShieldaAI/agent-guard/v1.10.0/schemas/agent-guard-decide-config-v1.schema.json",
   "version": 1,
   "tools": [
     {

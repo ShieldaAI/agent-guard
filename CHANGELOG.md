@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.10.0 — 2026-12-23
 
 ### Agent Guard Check: fewer false alarms on real repositories
 
@@ -49,6 +49,13 @@ entries from 1,992 to 1,131. Every true positive the changes touch has a test ne
   high.
 - Text and Markdown reports show the same finding in many files as one entry with its other
   places. JSON and SARIF still list every place, and every finding still counts toward the gate.
+
+### Plugin
+
+- The skills-only plugin (`plugins/agent-guard-check-skill`, and OpenAI's skills archive) has its
+  own `SKILL.md`. It no longer mentions MCP tools that plugin does not have, and it tells the agent
+  to get the user's agreement before the first download from npm.
+- The plugin README has example prompts for the skills-only plugin, and a troubleshooting section.
 
 ## 1.9.0 — 2026-11-30
 
