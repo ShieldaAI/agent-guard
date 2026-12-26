@@ -79,7 +79,7 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main || { echo "::error::v$VERSION is not on main" >&2; exit 1; }
           [ "$(jq -r .version package.json)" = "$VERSION" ] || { echo "::error::package.json is not at $VERSION" >&2; exit 1; }
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
       - run: npm ci --ignore-scripts --no-audit --no-fund
@@ -131,7 +131,7 @@ jobs:
       contents: read
       id-token: write # npm trusted publishing and provenance
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
