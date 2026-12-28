@@ -28,7 +28,7 @@ export const team = {
   agents: {
     'customer-writer': {
       job: 'Writes back to customers.',
-      owner: 'Support',
+      owner: 'Lena',
       can: {
         inbox_read: ['message:1'],
         customer_email: { on: ['customer:ana@example.com'], ask: true },
@@ -39,7 +39,7 @@ export const team = {
     },
     deployer: {
       job: 'Puts new versions online.',
-      owner: 'Engineering',
+      owner: 'Jonas',
       can: { deploy: { on: ['site:staging', 'site:production'], ask: ['site:production'] } },
       maxCalls: 20,
       hours: 8,
@@ -53,8 +53,9 @@ export const team = {
 | `does` | The words after "can": `email a customer`. The page, the history and the warnings use them |
 | `effect` | `read`, `change`, `run`, `send` or `pay`. Picks the icon and what counts as risky |
 | `names` | Names for resource IDs, so people read "the live shop" and not `site:production` |
-| `everyTime` | Every call needs its own yes. Use it for what cannot be undone |
+| `everyTime` | Every call needs its own yes. Use it for what cannot be undone. Always so for `pay`, unless you set `false` |
 | `can` | A list of resource IDs: the agent does it on its own. `{ on, ask: true }`: a person says yes each time. `ask` can also list only some of the resources |
+| `askAfter` | How many calls one agent may make on its own under this permission. After that it asks. A list limits what one call may do, this limits how often |
 | `because` | Why something risky is fine. The page shows it and stops flagging it |
 | `sendsTo`, `maxCalls`, `hours` | Exact recipients, most calls and most time for one agent |
 
@@ -77,7 +78,10 @@ for (const kind of Object.keys(team.agents)) room.start(kind);
 const server = await startControlServer({
   room,
   port: 7400,
-  people: { Mia: { key: newControlKey(), may: 'decide' } },
+  people: {
+    Mia: { key: newControlKey(), may: 'decide' },
+    Lena: { key: newControlKey(), may: 'own' }, // only for agents whose owner is Lena
+  },
   agentKeys: { folder: '.agent-keys' },
 });
 // Give Mia this link privately: it holds her key. Never log it.
@@ -118,12 +122,17 @@ that need a shell a separate machine account or container.
 
 ## The page
 
-1. **Waiting for an answer.** What would happen, in a sentence from `explain`, with the exact request.
-   Yes runs that request, once. "Yes, and 5 more without asking" covers the same agent, tool,
-   resource, version and recipient for one hour. It ends when the agent reads text from outside, never
-   covers a call your `explain` warns about, and does not exist for `everyTime` tools. `explain` can return `{ says, show, warn }`: `show` adds what a person needs to
-   read, such as the text of a saved draft, and `warn` puts your own red flag on the card.
-2. **Worth a look.** Known patterns, each with what to do:
+1. **Waiting for an answer.** What would happen, in a sentence from `explain`. Whoever is signed in
+   sees their own first (the name in `people` is the `owner` in the team file), and may open the ones
+   for others. Yes runs that request, once. "Let it do the next few alone" covers 5 more calls of the
+   same agent, tool, resource, version and recipient for one hour. It ends when the agent reads text
+   from outside, never covers a call your `explain` warns about, and does not exist for `everyTime`
+   tools, which every `pay` tool is unless you say otherwise.
+
+   `explain` can return `{ says, show, warn, advice }`. `show` is what a person needs to decide, such
+   as the text of a saved draft. `warn` puts your own red flag on the card, `advice` says what to do
+   about it. With either, Yes has to be pressed twice.
+2. **Worth knowing.** Known patterns, each with what to do:
    - reads outside text and can send or pay without asking;
    - may do something to everything;
    - was refused something, or failed halfway;
@@ -132,10 +141,10 @@ that need a shell a separate machine account or container.
    - keeps people busy with the same question.
 
    These are fixed rules, not a judgement. An empty list is not proof that all is well.
-3. **Who may do what.** First two short answers: who can spend money, and what can leave without
-   anyone being asked. Then one row per kind of agent: what it does on its own, what it asks about, what it
+3. **Who may do what.** First three short answers: who can spend money alone, who after a yes, and
+   what is sent without anyone being asked. Then one row per kind of agent: what it does on its own, what it asks about, what it
    tried and was refused.
-4. **What happened.** The same as a picture you can play back, and as a list in sentences.
+4. **What happened.** As a list in sentences, and as a picture you can play back.
 
 Pause one kind of agent or everyone, or switch one tool off. New calls are refused at once, also those
 that were already waiting. A call that is already running finishes.
@@ -162,6 +171,9 @@ waiting calls would send. Agent, tool and resource names stay in it.
 - One process, in memory. A restart forgets what was waiting, the counters, pauses and switches.
 - The server speaks plain HTTP on this computer. For anyone else, put TLS and your own sign-in in
   front and name the host in `publicHosts`.
-- Whoever holds a person's link can decide as that person.
+- Whoever holds a person's link can decide as that person. Give most people `own` or `watch`; every
+  card says who can say yes to it.
+- `own` also lets a person pause everyone, because stopping is always safe. Starting everyone again
+  and switching tools off takes `decide`.
 - The guard sees only calls that go through it. Tools the agent has elsewhere are not on the page;
   [Agent Guard Check](../packages/check/README.md) reads your agent configuration to find those.

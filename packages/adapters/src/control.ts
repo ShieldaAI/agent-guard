@@ -60,6 +60,8 @@ export interface Explanation {
   says: string;
   /** Something your own check found odd, such as `This is not the account on file.` Shown first, in red. */
   warn?: string;
+  /** What to do about it: 'Ring the mill on a number you already have.' */
+  advice?: string;
   /** Things to read before deciding, by label. */
   show?: Readonly<Record<string, string>>;
 }
@@ -103,6 +105,7 @@ export interface WaitingView {
   readonly version?: string;
   readonly sentence?: string;
   readonly warn?: string;
+  readonly advice?: string;
   readonly show?: Readonly<Record<string, string>>;
   /** The exact arguments. Absent in a report unless asked for. They came from a model: show them as text. */
   readonly args?: Json;
@@ -135,6 +138,8 @@ export interface PermissionView {
   /** Whether a person is asked: never, for some resources, or always. */
   readonly ask: 'never' | 'some' | 'always';
   readonly because?: string;
+  /** Calls one agent may make on its own before a person is asked for each. */
+  readonly askAfter?: number;
   readonly off: boolean;
   /** Calls that ran without anyone being asked. */
   readonly ran: number;
@@ -213,7 +218,15 @@ export interface RoomAgent {
 }
 
 type Counts = Record<RoomStatus, number>;
-type Running = { task: TaskHandle; handle: RoomAgent; deadline: number; busy: number; stopped: boolean };
+type Running = {
+  task: TaskHandle;
+  handle: RoomAgent;
+  deadline: number;
+  busy: number;
+  stopped: boolean;
+  /** Calls made on its own, by tool, where the team file limits them. */
+  own?: Map<string, number>;
+};
 type RoleState = {
   role: Role;
   agents: Map<string, Running>;
@@ -364,6 +377,8 @@ export class ControlRoom {
       });
   }
 
+  /** The rule is asked twice about one call, which counts once. */
+  readonly #counted = new WeakMap<object, 'allow' | 'require_approval'>();
   /** The team file, the pauses and the switches as one guard policy. */
   #rule: Policy = (action, task) => {
     const name = this.#agents.get(task.id);
@@ -371,7 +386,19 @@ export class ControlRoom {
     const rule = role?.rules.get(action.tool);
     if (!role || !rule) return 'deny';
     if (this.#allPaused || this.#paused.has(role.name) || this.#off.has(action.tool)) return 'deny';
-    return asksFor(rule, action.resourceId) ? 'require_approval' : 'allow';
+    if (asksFor(rule, action.resourceId)) return 'require_approval';
+    if (rule.askAfter === undefined) return 'allow';
+    // Counted here, before the call runs, so calls made at the same time cannot all be the last one.
+    const known = this.#counted.get(action);
+    if (known) return known;
+    const running = this.#tasks.get(task.id);
+    if (!running) return 'deny';
+    const own = (running.own ??= new Map<string, number>());
+    const used = own.get(action.tool) ?? 0;
+    const answer = used < rule.askAfter ? 'allow' : 'require_approval';
+    if (answer === 'allow') own.set(action.tool, used + 1);
+    this.#counted.set(action, answer);
+    return answer;
   };
 
   #push(event: RoomEvent): void {
@@ -584,6 +611,11 @@ export class ControlRoom {
       return true;
     }
   }
+  /** Who is in charge (`owner` in the team file) of a waiting call, a standing yes or a kind of agent. */
+  ownerOf(id: string): string | undefined {
+    const role = this.#owner.get(id)?.role ?? this.#standing.find(item => item.id === id)?.role ?? id;
+    return this.#roles.get(role)?.role.owner;
+  }
   /** Ids of the agents at work. */
   agentIds(): readonly string[] {
     return [...this.#roles.values()].flatMap(state => [...state.agents.keys()]);
@@ -708,12 +740,14 @@ export class ControlRoom {
     let sentence: string | undefined;
     let show: Record<string, string> | undefined;
     let warn: string | undefined;
+    let advice: string | undefined;
     if (withArguments)
       try {
         const answer = this.#explained(action, owner.agent, owner.role);
         const said = answer?.says;
         if (typeof said === 'string' && said.trim() !== '') sentence = said.slice(0, 500);
         if (typeof answer?.warn === 'string') warn = answer.warn.slice(0, 500);
+        if (typeof answer?.advice === 'string') advice = answer.advice.slice(0, 500);
         if (answer?.show)
           show = Object.fromEntries(Object.entries(answer.show).map(([label, value]) => [label, cut(String(value))]));
       } catch {
@@ -731,6 +765,7 @@ export class ControlRoom {
       ...(action.resourceVersion === undefined ? {} : { version: action.resourceVersion }),
       ...(sentence === undefined ? {} : { sentence }),
       ...(warn === undefined ? {} : { warn }),
+      ...(advice === undefined ? {} : { advice }),
       ...(show === undefined ? {} : { show }),
       ...(withArguments ? { args: size > MAX_TEXT ? cut(JSON.stringify(action.args)) : action.args } : {}),
       since: entry.queuedAt,
@@ -776,6 +811,7 @@ export class ControlRoom {
             on,
             ask: asking === 0 ? 'never' : asking === on.length ? 'always' : 'some',
             ...(rule.because === undefined ? {} : { because: rule.because }),
+            ...(rule.askAfter === undefined ? {} : { askAfter: rule.askAfter }),
             off: this.#off.has(rule.tool),
             ...(tools.get(rule.tool) ?? { ran: 0, asked: 0, refused: 0 }),
           } satisfies PermissionView);

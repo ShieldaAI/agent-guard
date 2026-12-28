@@ -49,6 +49,7 @@ function desk(change = {}, options = {}) {
     agents: {
       writer: {
         job: 'Writes to customers.',
+        owner: 'Lena',
         maxCalls: 20,
         hours: change.hours ?? 1,
         sendsTo: ['ana@example.com'],
@@ -56,6 +57,7 @@ function desk(change = {}, options = {}) {
       },
       payer: {
         job: 'Pays.',
+        owner: 'Paul',
         maxCalls: 5,
         hours: 1,
         can: { pay: { on: ['invoice:1', 'invoice:2'], ask: ['invoice:2'], because: 'small' } },
@@ -324,6 +326,53 @@ test('server: decisions carry the name of the key, and watchers cannot decide', 
   );
   assert.equal(room.snapshot().events.at(-1).by, 'Mia');
   assert.equal((await ask(server.url, '/api/approve', { key: mia, body: { id, digest } })).status, 404);
+});
+test('server: a person with `own` answers only for the agents they are in charge of', async t => {
+  const { room } = desk();
+  const writer = room.start('writer');
+  const payer = room.start('payer');
+  const key = newControlKey();
+  const boss = newControlKey();
+  const server = await startControlServer({
+    room,
+    people: { Boss: { key: boss, may: 'decide' }, Lena: { key, may: 'own' } },
+  });
+  t.after(() => server.close());
+  await writer.call(mail());
+  await payer.call({ name: 'pay', input: { id: '2' } });
+  const at = role => room.snapshot().waiting.find(item => item.role === role);
+  const post = async (route, body, by = key) => {
+    const { status, data } = await ask(server.url, `/api/${route}`, { key: by, body });
+    return [status, JSON.parse(data).error];
+  };
+  const { id, digest } = at('payer');
+  for (const [route, body] of [
+    ['approve', { id, digest }],
+    ['decline', { id }],
+    ['pause', { role: 'payer' }],
+    ['resume', { role: 'payer' }],
+    ['resume', {}],
+    ['switch', { tool: 'email', on: false }],
+    ['approve', { id: 'unknown', digest }],
+    ['approve', { id: 'writer', digest }],
+    ['end-standing', { id: 's999' }],
+  ]) {
+    const [status, error] = await post(route, body);
+    if (body.id === 'writer') assert.equal(status, 404);
+    else assert.deepEqual([status, error], [403, 'NOT_YOURS'], `${route} ${JSON.stringify(body)}`);
+  }
+  assert.ok(at('payer'));
+  assert.deepEqual(await post('approve', { id: at('writer').id, digest: at('writer').digest }), [200, undefined]);
+  assert.deepEqual(await post('pause', { role: 'writer' }), [200, undefined]);
+  assert.deepEqual(await post('resume', { role: 'writer' }), [200, undefined]);
+  assert.deepEqual(await post('pause', {}), [200, undefined]);
+  assert.deepEqual(await post('resume', {}), [403, 'NOT_YOURS']);
+  assert.deepEqual(await post('resume', {}, boss), [200, undefined]);
+  const state = JSON.parse((await ask(server.url, '/api/state', { key })).data);
+  assert.deepEqual(state.answers, { all: ['Boss'], own: ['Lena'] });
+  await assert.rejects(startControlServer({ room, people: { Nobody: { key: newControlKey(), may: 'own' } } }), {
+    code: 'INVALID_OPTIONS',
+  });
 });
 test('server: an agent reaches its own tools and never the page', async t => {
   const { server, mia, agentKey, folder } = await served(t);
@@ -596,4 +645,45 @@ test('server: ids that would share a key file, and links left in the folder', as
   assert.equal((await ask(server.url, '/agent/tools', { key })).status, 200);
   room.agent('writer').stop();
   assert.equal((await ask(server.url, '/agent/tools', { key })).status, 401);
+});
+
+test('spending never gets "and 5 more", and advice reaches the card', async () => {
+  const { room } = desk({}, { explain: () => ({ says: 'Pay', warn: 'New account.', advice: 'Ring them first.' }) });
+  await room.start('payer').call({ name: 'pay', input: { id: '2' } });
+  const [card] = room.snapshot().waiting;
+  assert.deepEqual([card.canRepeat, card.warn, card.advice], [false, 'New account.', 'Ring them first.']);
+});
+
+test('askAfter: the first ones alone, then a person, also for calls made at the same time', async () => {
+  const change = { files: { on: ['file:a'], askAfter: 2 } };
+  const rules = [
+    {
+      says: 'Slow.',
+      policy: async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        return 'allow';
+      },
+    },
+  ];
+  const { team } = desk({ writer: change });
+  assert.throws(() => desk({ writer: { files: { on: ['file:a'], askAfter: 0 } } }), { code: 'INVALID_OPTIONS' });
+  for (const options of [{}, { rules }]) {
+    const { room } = desk({ writer: change }, options);
+    const writer = room.start('writer');
+    const one = () => writer.call({ name: 'files', input: { path: 'a' } });
+    const first = [(await one()).status, (await one()).status, (await one()).status];
+    assert.deepEqual(first, ['ok', 'ok', 'waiting_for_approval']);
+    assert.equal(room.snapshot().roles[0].can.find(item => item.tool === 'files').askAfter, 2);
+    // A yes does not reset the count, and another agent of the kind has its own.
+    await room.approve(room.snapshot().waiting[0].id, { by: 'Mia' });
+    assert.equal((await one()).status, 'waiting_for_approval');
+    assert.equal(
+      (await room.start('writer', { id: 'second' }).call({ name: 'files', input: { path: 'a' } })).status,
+      'ok',
+    );
+  }
+  team.agents.writer.maxConcurrent = 5;
+  const many = desk({ team }, { rules }).room.start('writer');
+  const all = await Promise.all([1, 2, 3, 4].map(() => many.call({ name: 'files', input: { path: 'a' } })));
+  assert.equal(all.filter(item => item.status === 'ok').length, 2);
 });

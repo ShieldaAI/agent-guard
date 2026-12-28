@@ -12,8 +12,12 @@ import { AdapterError, isAdapterError } from './errors.js';
 export interface ControlPerson {
   /** Their own random key: 43-256 base64url characters. `newControlKey()` makes one. */
   key: string;
-  /** `decide`: may also say yes or no, pause and switch off. `watch`: may only look. */
-  may: 'decide' | 'watch';
+  /**
+   * `decide`: may answer for every agent, pause, and switch tools off. `own`: the same answers, but
+   * only for agents whose `owner` in the team file is this person's name; may also pause everyone.
+   * `watch`: may only look.
+   */
+  may: 'decide' | 'own' | 'watch';
 }
 /** Options for `startControlServer()`. */
 export interface ControlServerOptions {
@@ -95,6 +99,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
   };
   if (options === null || typeof options !== 'object' || typeof options.room?.snapshot !== 'function') bad('ROOM');
   const { room } = options;
+  const owners = new Set(room.snapshot({ arguments: false }).roles.map(role => role.owner));
   const people = Object.entries(options.people ?? {}).map(([name, value]) => {
     if (
       name.trim() === '' ||
@@ -103,7 +108,9 @@ export async function startControlServer(options: ControlServerOptions): Promise
       weak(value.key)
     )
       bad('PEOPLE_KEY');
-    if (value.may !== 'decide' && value.may !== 'watch') bad('PEOPLE_MAY');
+    if (!['decide', 'own', 'watch'].includes(value.may)) bad('PEOPLE_MAY');
+    // A misspelled name would leave agents without the person who answers for them.
+    if (value.may === 'own' && !owners.has(name)) bad('PEOPLE_OWN_NOTHING');
     return { name, key: value.key, hash: digest(value.key), may: value.may };
   });
   if (people.length === 0 || new Set(people.map(item => item.key)).size !== people.length) bad('PEOPLE');
@@ -137,6 +144,14 @@ export async function startControlServer(options: ControlServerOptions): Promise
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     for (const id of room.agentIds()) admit(id);
   }
+  const named = (may: ControlPerson['may']): string[] => people.filter(item => item.may === may).map(item => item.name);
+  const answers = { all: named('decide'), own: named('own') };
+  /** What someone who answers only for their own agents may do. Stopping everyone is always safe. */
+  const isOwn = (route: string, body: Body, name: string): boolean => {
+    if (route === '/api/pause' && body.role === undefined) return true;
+    const about = route === '/api/pause' || route === '/api/resume' ? body.role : body.id;
+    return route !== '/api/switch' && typeof about === 'string' && room.ownerOf(about) === name;
+  };
   const page = controlPage(null);
   // A page on another site could point its own host name at this address (DNS rebinding).
   const names = new Set([
@@ -197,8 +212,8 @@ export async function startControlServer(options: ControlServerOptions): Promise
     const json = (status: number, value: unknown): void => send(status, JSON.stringify(value), 'application/json');
     void (async () => {
       try {
-        const named = (req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase();
-        if (!names.has(named)) throw new Refused(403, 'REQUEST_DENIED');
+        const site = (req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase();
+        if (!names.has(site)) throw new Refused(403, 'REQUEST_DENIED');
         const { origin } = req.headers;
         if (origin !== undefined && (!URL.canParse(origin) || new URL(origin).host !== req.headers.host))
           throw new Refused(403, 'REQUEST_DENIED');
@@ -227,8 +242,9 @@ export async function startControlServer(options: ControlServerOptions): Promise
         if (!who) throw new Refused(401, 'UNAUTHENTICATED');
         if (req.method !== 'POST') throw new Refused(405, 'REQUEST_DENIED');
         const body = await readBody(req);
-        if (route === '/api/state') return json(200, { you: who.name, may: who.may, room: room.snapshot() });
-        if (who.may !== 'decide') throw new Refused(403, 'ONLY_WATCHING');
+        if (route === '/api/state') return json(200, { you: who.name, may: who.may, answers, room: room.snapshot() });
+        if (who.may === 'watch') throw new Refused(403, 'ONLY_WATCHING');
+        if (who.may === 'own' && !isOwn(route, body, who.name)) throw new Refused(403, 'NOT_YOURS');
         return json(200, await decide(route, body, who.name));
       } catch (error) {
         if (error instanceof Refused) return json(error.status, { error: error.code });

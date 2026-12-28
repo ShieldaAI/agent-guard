@@ -11,7 +11,7 @@ export interface ToolWords {
   effect: ToolEffect;
   /** Names for resource IDs: `{ 'site:production': 'the live shop' }`. Others are shown as they are. */
   names?: Readonly<Record<string, string>>;
-  /** Every call needs its own yes: a person cannot say "and the next few like it". Default false. */
+  /** Every call needs its own yes: a person cannot say "and the next few like it". Default: only when `effect` is `pay`. */
   everyTime?: boolean;
 }
 /** One permission. A plain array of resource IDs means the agent may do it on its own. */
@@ -20,6 +20,11 @@ export interface PermissionRule {
   on: readonly string[];
   /** true: a person says yes to each call. A list: only for those resources. Default false. */
   ask?: boolean | readonly string[];
+  /**
+   * How many calls one agent may make on its own under this permission. After that a person is
+   * asked for each. A resource list says how much one call may do; this says how often.
+   */
+  askAfter?: number;
   /** Why this is fine as it is. The page shows it and stops flagging the permission. */
   because?: string;
 }
@@ -53,6 +58,7 @@ export interface Rule {
   readonly tool: string;
   readonly on: readonly string[];
   readonly ask: ReadonlySet<string>;
+  readonly askAfter: number | undefined;
   readonly because: string | undefined;
 }
 /** @internal */
@@ -118,7 +124,7 @@ export function readTeam(input: TeamDefinition): Team {
         does: text(words.does, `${at}.does`),
         effect: words.effect as ToolEffect,
         names: Object.freeze(names),
-        everyTime: words.everyTime === true,
+        everyTime: words.everyTime ?? words.effect === 'pay',
       }),
     );
   }
@@ -133,8 +139,8 @@ export function readTeam(input: TeamDefinition): Team {
       const here = `${at}.can.${tool}`;
       if (!tools.has(tool)) fail(`${here}: describe this tool under tools`);
       const rule = Array.isArray(given) ? { on: given } : record(given, here);
-      only(rule as Record<string, unknown>, ['on', 'ask', 'because'], here);
-      const { on: rawOn, ask: rawAsk, because } = rule as Record<string, unknown>;
+      only(rule as Record<string, unknown>, ['on', 'ask', 'askAfter', 'because'], here);
+      const { on: rawOn, ask: rawAsk, askAfter, because } = rule as Record<string, unknown>;
       const on = texts(rawOn, `${here}.on`);
       if (on.length === 0) fail(`${here}.on`);
       let ask: readonly string[] = [];
@@ -150,6 +156,7 @@ export function readTeam(input: TeamDefinition): Team {
           tool,
           on,
           ask: new Set(ask),
+          askAfter: askAfter === undefined ? undefined : whole(askAfter, `${here}.askAfter`, 1),
           because: because === undefined ? undefined : text(because, `${here}.because`, 300),
         }),
       );

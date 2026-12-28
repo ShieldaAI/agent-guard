@@ -7,7 +7,9 @@
   page is drawn from it: what is waiting, what looks wrong and what to do about it, who may do what,
   and what happened, as a picture to play back. People can say yes once or to the next few, say no,
   pause one kind of agent or all, and switch a tool off. `controlReport()` writes the same page as
-  one file to send. New: `@shieldaai/agent-guard-adapters/control`
+  one file to send. `askAfter` limits how often an agent may do something before it has to ask, and
+  payments need a yes of their own each time. A person can answer for everyone, only for the agents
+  they are in charge of, or just look. New: `@shieldaai/agent-guard-adapters/control`
   ([guide](docs/control-room.md)).
 - **`agent-guard-connect`**: an MCP server that gives one Claude Code, Codex or Cursor agent its own
   tools from the control room, with a key of its own.

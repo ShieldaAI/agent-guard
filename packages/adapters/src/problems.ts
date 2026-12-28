@@ -93,7 +93,7 @@ export function findProblems(room: Omit<RoomSnapshot, 'problems'>, guard: GuardD
           ...about,
           tool: item.tool,
           text: `${who} can ${item.does} without asking anyone, and that cannot be taken back.`,
-          fix: `Add ask: true, or say why it is fine with because: '…'.`,
+          fix: `Add ask: true, or say why it is fine with because: '…'. askAfter: 2 lets it do the first two alone.`,
         });
     }
     if (role.tried.length > 0) {
@@ -105,8 +105,8 @@ export function findProblems(room: Omit<RoomSnapshot, 'problems'>, guard: GuardD
         code: 'WANTED_MORE',
         ...about,
         tool: most[0]!.tool,
-        text: `${who} tried to ${list(rest > 1 ? [...named, `do ${rest} other things`] : named)} and was stopped. That is not on its list.`,
-        fix: 'It was stopped, so there is nothing to repair. If its job needs this, ask whoever set up the agents to allow it.',
+        text: `${who} tried to ${list(rest > 1 ? [...named, `do ${rest} other things`] : named)} and was stopped. That is not one of its jobs.`,
+        fix: 'It was stopped, so you need do nothing. If its job really needs this, whoever set up the agents can allow it.',
         change: `${role.role}: ${list(most.slice(0, 3).map(item => item.tool))}`,
       });
     }
