@@ -354,6 +354,42 @@ export const CASES = [
     },
   },
   {
+    id: 'perm8-gains-shell',
+    rule: 'AGC-PERM-008',
+    expect: true,
+    base: {
+      '.claude/agents/fixer.md': '---\nname: fixer\ndescription: Fixes bugs.\ntools: Read, Edit\n---\nFix bugs.\n',
+    },
+    files: {
+      '.claude/agents/fixer.md':
+        '---\nname: fixer\ndescription: Fixes bugs.\ntools: Read, Edit, Bash, WebFetch\n---\nFix bugs.\n',
+    },
+  },
+  {
+    id: 'perm8-gains-web-only',
+    rule: 'AGC-PERM-008',
+    expect: false,
+    base: {
+      '.claude/agents/fixer.md': '---\nname: fixer\ndescription: Fixes bugs.\ntools: Read, Edit\n---\nFix bugs.\n',
+    },
+    files: {
+      '.claude/agents/fixer.md':
+        '---\nname: fixer\ndescription: Fixes bugs.\ntools: Read, Edit, WebFetch\n---\nFix bugs.\n',
+    },
+  },
+  {
+    id: 'perm8-had-shell',
+    rule: 'AGC-PERM-008',
+    expect: false,
+    base: {
+      '.claude/agents/fixer.md': '---\nname: fixer\ndescription: Fixes bugs.\ntools: Read, Bash\n---\nFix bugs.\n',
+    },
+    files: {
+      '.claude/agents/fixer.md':
+        '---\nname: fixer\ndescription: Fixes bugs.\ntools: Read, Edit, Bash\n---\nFix bugs.\n',
+    },
+  },
+  {
     id: 'perm7-enable-all-project-servers',
     rule: 'AGC-PERM-007',
     expect: true,
@@ -668,6 +704,14 @@ export const CASES = [
     rule: 'AGC-SEC-001',
     expect: false,
     files: { '.mcp.json': mcp({ gh: { ...pinned, env: { GITHUB_PERSONAL_ACCESS_TOKEN: '${GITHUB_TOKEN}' } } }) },
+  },
+  {
+    id: 'sec1-folder-path',
+    rule: 'AGC-SEC-001',
+    expect: false,
+    files: {
+      '.mcp.json': mcp({ s: { command: 'node', args: ['server.mjs'], env: { TOKENS: '/home/me/app2/.tokens' } } }),
+    },
   },
   {
     id: 'sec2-arg',

@@ -71,6 +71,45 @@ test('unapproveTool and unregisterTool withdraw a tool from prepared actions', a
   assert.throws(() => f.guard.unapproveTool('missing'), { code: 'TOOL_UNKNOWN' });
 });
 
+test('a refused call names the resource it was for, once the tool has resolved it', async () => {
+  const events = [];
+  let resolved = 0;
+  const guard = new AgentGuard({ onDecision: event => events.push(event), policy: action => action.args.policy });
+  for (const name of ['read', 'other'])
+    guard.approveTool(
+      name,
+      guard.registerTool({
+        name,
+        description: name,
+        resolve: args => {
+          resolved += 1;
+          if (args.fail) throw new Error('private detail');
+          return { resourceId: args.id, tenantId: args.tenant ?? 'acme' };
+        },
+        execute: () => ({ value: null }),
+      }),
+    );
+  const task = guard.createTask({
+    id: 'task',
+    principalId: 'agent',
+    tenantId: 'acme',
+    grants: [{ tool: 'read', resources: ['a'] }],
+    budget: { maxCalls: 5, maxConcurrent: 1, maxCost: 0, deadline: Date.now() + 60_000 },
+  });
+  const refused = async (tool, args, code) => {
+    await assert.rejects(guard.prepare(task, { tool, args }), { code });
+    return events.at(-1);
+  };
+  assert.equal((await refused('read', { id: 'b' }, 'GRANT_DENIED')).resourceId, 'b');
+  assert.equal((await refused('read', { id: 'a', tenant: 'beta' }, 'TENANT_DENIED')).resourceId, 'a');
+  assert.equal((await refused('read', { id: 'a', policy: 'deny' }, 'POLICY_DENIED')).resourceId, 'a');
+  assert.equal('resourceId' in (await refused('read', { id: 'a', fail: true }, 'RESOLUTION_FAILED')), false);
+  // Without any grant for the tool its callbacks do not run, so there is no resource to name.
+  const before = resolved;
+  assert.equal('resourceId' in (await refused('other', { id: 'b' }, 'GRANT_DENIED')), false);
+  assert.equal(resolved, before);
+});
+
 test('onDecision records each decision with identifiers only, and cannot change an outcome', async () => {
   const f = fixture({}, { requiresApproval: true });
   const task = f.task();

@@ -209,6 +209,22 @@ export const SECRET_NAME = /(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_?KEY|P
 export const PLACEHOLDER =
   /^\$|\$\{|^<.*>$|^\{\{.*\}\}$|your|xxx|changeme|example|placeholder|dummy|redacted|replace|insert|\*\*\*|^(true|false|null|none)$/i;
 
+/** A path that says where it starts: `./`, `../`, `~/`, a drive, `file:///`, or a top-level folder computers and containers have. */
+const FILE_PATH =
+  /^(\.{1,2}\/|~\/|[A-Za-z]:[\\/]|file:\/\/\/|\/(Users|Volumes|app|data|etc|home|mnt|opt|private|root|run|secrets|srv|tmp|usr|var|workspaces?)\/)/;
+
+/**
+ * Whether a value names a file or folder: `TOKENS_DIR=/home/me/.tokens` says where a credential is,
+ * not what it is. A leading `/` alone is not enough, since base64 can start with one, and a path
+ * with a part that itself looks like a key is not excused.
+ */
+function filePath(value: string): boolean {
+  if (!FILE_PATH.test(value)) return false;
+  return !value
+    .split(/[\\/]/)
+    .some(part => /[A-Za-z0-9+=]{20,}/.test(part) && /[0-9]/.test(part) && /[A-Za-z]/.test(part));
+}
+
 /** A literal value that looks like a real credential rather than a placeholder or reference. */
 export function literalSecret(name: string, value: string): string | undefined {
   for (const [label, pattern] of TOKEN_PATTERNS) if (pattern.test(value)) return label;
@@ -216,6 +232,7 @@ export function literalSecret(name: string, value: string): string | undefined {
   const bare = value.replace(/^(Bearer|Basic|token)\s+/i, '').trim();
   if (bare.length < 16 || PLACEHOLDER.test(bare) || !/[0-9]/.test(bare) || !/[A-Za-z]/.test(bare) || /\s/.test(bare))
     return undefined;
+  if (filePath(bare)) return undefined;
   return 'credential';
 }
 

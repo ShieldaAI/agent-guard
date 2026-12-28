@@ -141,7 +141,8 @@ const audited = new AgentGuard({
   onDecision: event => console.log(JSON.stringify({ at: new Date().toISOString(), ...event })),
 });
 // {"at":"…","operation":"prepare","outcome":"denied","taskId":"triage-42","untrusted":false,
-//  "tenantId":"acme","principalId":"agent-1","tool":"delete-ticket","code":"GRANT_DENIED"}
+//  "tenantId":"acme","principalId":"agent-1","tool":"delete-ticket",
+//  "resourceId":"ticket-9","code":"GRANT_DENIED"}
 ```
 
 `outcome` is `allowed` or `denied` for prepare and approve, and `succeeded`, `denied` or `failed` for execute. `failed` means the handler started, so its effect is unknown.

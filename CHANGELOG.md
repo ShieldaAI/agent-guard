@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Decision events name the resource on refusals.** `onDecision` now gives `resourceId` when
+  `prepare` refuses a call after the tool resolved it: a resource outside the grant, another tenant,
+  a recipient, a budget or a policy. A task with no grant at all for the tool is still refused before
+  the tool's callbacks run, so that event names only the tool.
+- **Check: AGC-PERM-008 (high, only with `--base`).** A change that gives an existing agent a shell,
+  while it can read outside content and send data out, now fails by default. It used to be listed as
+  widened authority and pass. Full scans and new agents do not report it.
+- **Check: AGC-SEC-001** no longer reads a file or folder path in a variable such as `TOKENS` as a
+  credential. Base64 that starts with a slash, and a key inside a path, are still reported.
+
 ## 1.10.0 — 2026-12-23
 
 ### Agent Guard Check: fewer false alarms on real repositories

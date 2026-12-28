@@ -15,6 +15,10 @@ rose counts as new, and so does a new finding that the same change silences with
 `agc-ignore` comment. The exit code depends on new findings only, so existing debt does not
 block unrelated changes.
 
+A change that gives an agent already in the repository a shell, while it can read outside content
+and send data out, is a high finding (AGC-PERM-008) and fails by default, even when every use still
+asks. A new agent with the same tools is shown in the report but does not fail for that alone.
+
 The change under review does not set its own gate: `.agc.yaml`, and a `--baseline` file inside
 the repository, are read from the base commit. An edit to either takes effect once it is merged,
 and the scanner notes on stderr that the file differs.

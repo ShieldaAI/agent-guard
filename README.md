@@ -64,7 +64,7 @@ What it reads: settings, MCP servers, hooks, subagents, skills and plugins for C
 Gemini CLI, Copilot, Cursor, VS Code, OpenCode, Kiro and Windsurf, and GitHub workflows that run
 an agent. For each agent it works out seven capabilities (reads private data, reads untrusted
 input, writes, runs code, sends data out, spends money, changes itself) and whether a person is
-asked first, then applies 59 rules.
+asked first, then applies 60 rules.
 
 It reads files only. It never runs repository code or starts an MCP server. It exits 1 on a
 finding at or above `high` (configurable); with `--base`, only findings the change added count, so

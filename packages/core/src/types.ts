@@ -333,6 +333,10 @@ export interface GuardDecision {
   principalId: string;
   tool?: string;
   actionId?: string;
+  /**
+   * The resource the tool resolved the call to, also on a refusal. Absent when the call was refused
+   * before that: a task with no grant for the tool is refused without running the tool's callbacks.
+   */
   resourceId?: string;
   approverId?: string;
   code?: GuardErrorCodeValue;

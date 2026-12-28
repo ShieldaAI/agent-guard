@@ -1,18 +1,22 @@
 // Scores the labeled cases: per rule, true and false positives and negatives.
-import { MemorySource, parseConfig, scan } from '@shieldaai/agent-guard-check';
+import { diffScans, MemorySource, parseConfig, scan } from '@shieldaai/agent-guard-check';
 
 /** Runs one case and says whether its rule fired. */
 export function fires(item) {
-  const result = scan({
+  const options = {
     root: '/bench',
-    source: new MemorySource(item.files ?? {}),
     ...(item.config ? { config: parseConfig(item.config) } : {}),
     ...(item.live ? { live: item.live } : {}),
     ...(item.github ? { github: item.github } : {}),
     ...(item.now ? { now: Date.parse(item.now) } : {}),
-  });
+  };
+  const result = scan({ ...options, source: new MemorySource(item.files ?? {}) });
   if (result.errors.length) throw new Error(`${item.id}: ${result.errors.map(error => error.message).join('; ')}`);
-  return result.findings.some(finding => finding.ruleId === item.rule);
+  // A case with `base` is a change: what counts is what `--base` would report as new.
+  const findings = item.base
+    ? diffScans(scan({ ...options, source: new MemorySource(item.base) }), result).added
+    : result.findings;
+  return findings.some(finding => finding.ruleId === item.rule);
 }
 
 export function scoreCases(cases) {

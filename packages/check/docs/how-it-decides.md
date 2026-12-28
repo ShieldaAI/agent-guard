@@ -15,6 +15,7 @@ for every rule, a configuration it flags and a look-alike it does not.
 | AGC-PERM-004 | High                    | Agent can read files outside the project                                | ASI03        |
 | AGC-PERM-005 | Medium                  | Destructive action allowed without approval                             | ASI02, ASI09 |
 | AGC-PERM-006 | High                    | Subagent runs with broader permissions than its parent                  | ASI02, ASI09 |
+| AGC-PERM-008 | High (`--base` only)    | Change gives an existing agent a shell that reaches the web             | ASI02, ASI05 |
 | AGC-TRI-001  | Critical                | Lethal trifecta: private data, untrusted input and an unguarded way out | ASI01, ASI02 |
 | AGC-TRI-002  | Medium                  | Lethal trifecta behind one approval, or one leg unknown                 | ASI01        |
 | AGC-SUP-001  | High                    | MCP server runs an unpinned package                                     | ASI04        |

@@ -86,11 +86,11 @@ Add `--include-user` on your own machine to include `~/.claude`, `~/.claude.json
 
 ## What it flags
 
-59 rules in 16 groups. The ones that come up most:
+60 rules in 16 groups. The ones that come up most:
 
 | Group | Rules | Examples |
 | --- | --- | --- |
-| Permissions (PERM) | 7 | `defaultMode: bypassPermissions`, `Bash(*)`, a whole MCP server allowed, `enableAllProjectMcpServers` |
+| Permissions (PERM) | 8 | `defaultMode: bypassPermissions`, `Bash(*)`, a whole MCP server allowed, `enableAllProjectMcpServers` |
 | Lethal trifecta (TRI) | 2 | private data, untrusted input and a way out, all without approval |
 | Supply chain (SUP) | 6 | an MCP server run by `npx` with no version, `curl … \| sh` in a hook, remote MCP over plain HTTP |
 | Secrets (SEC), identity (IDN) | 4 | a token in a config file, an agent on a personal access token |

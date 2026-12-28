@@ -161,7 +161,7 @@ interface GuardDecision {
   untrusted: boolean;
   tool?: string;
   actionId?: string;
-  resourceId?: string;
+  resourceId?: string;       // also on a refusal, once the tool has resolved the call
   approverId?: string;
   code?: GuardErrorCodeValue; // set when the outcome is denied or failed
 }
