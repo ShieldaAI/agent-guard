@@ -51,3 +51,4 @@ export type { HookOptions, HookResult } from './hook.js';
 export { readUserConfig, managedSettingsPath } from './user.js';
 export type { CliIo } from './cli.js';
 export * from './types.js';
+export { formatHtml } from './html.js';

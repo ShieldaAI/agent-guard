@@ -154,6 +154,7 @@ cannot. The other APIs work the same way ([integrations guide](docs/guides/integ
 | Claude, OpenAI, Gemini or Bedrock APIs; Vercel AI SDK; OpenAI Agents SDK; LangChain.js | One adapter call turns the guard's tools into the provider's format and runs its tool calls ([guide](docs/guides/integrations.md)) | Released |
 | Claude Code, Cursor or another MCP client | Serve your tools from an MCP server whose calls go through the guard ([example](examples/mcp-guarded-server.mjs)) | Released |
 | Python: LangChain, LangGraph, CrewAI | `pip install shieldaai-agent-guard`; `guard_tools()` wraps the tools you have ([client](clients/python/README.md)) | Preview |
+| Several agents, and people who need to see and decide | Write a team file and start the [control room](docs/control-room.md): permissions, approvals, warnings and history on one page | Preview; state is in memory |
 | Another language, an MCP gateway you run, a hosted agent platform | Run `agent-guard-decide` and call it over HTTP before and after each tool call ([decision API](docs/decide-api.md)) | Preview; not yet run behind a real gateway |
 | Your sign-in and your backend | Your backend creates a task for the signed-in user and hands the agent only that task. The guard has no identity provider of its own. | Part of the design |
 | Prompt-injection filters (NeMo Guardrails, LlamaFirewall) | Use them alongside the guard: they check the text the model reads, the guard checks the tool calls it makes. | Use together |

@@ -126,6 +126,7 @@ version needs a version you reviewed; a code owner needs a name).
 | Any MCP client | `agent-guard-check-mcp`, a read-only MCP server; `io.github.ShieldaAI/agent-guard-check` in the MCP Registry ([details](docs/ci.md#other-agents-plugin-mcp-server-and-skill)) |
 | Every Claude Code session | `--hook` as a SessionStart hook ([details](docs/what-it-reads.md#on-every-claude-code-session---hook)) |
 | Many repositories | `--repos <dir>`: one table for every checkout in a folder ([details](docs/ci.md#many-repositories)) |
+| Someone who does not read configuration | `--format html --output agents.html`: one page in plain words, what to fix and what each agent can do |
 | Backstage | `--format backstage`: one catalog entity per agent, with what it can do ([details](docs/ci.md#backstage-catalog)) |
 
 ## How it compares

@@ -1,0 +1,824 @@
+import {
+  AgentGuard,
+  type Action,
+  type GuardDecision,
+  type GuardOptions,
+  type Json,
+  type Policy,
+  type TaskHandle,
+  type ToolDefinition,
+} from '@shieldaai/agent-guard';
+import {
+  ApprovalQueue,
+  createDispatcher,
+  type ApprovalQueueOptions,
+  type Dispatcher,
+  type PendingApproval,
+  type ToolCall,
+} from './dispatcher.js';
+import { AdapterError } from './errors.js';
+import type { DispatchOutcome } from './outcomes.js';
+import { combinePolicies } from './policies.js';
+import { registerApprovedTools, taskBudget, toolSpecs, type ToolSpec } from './tools.js';
+import { asksFor, readTeam, type Role, type Team, type TeamDefinition, type ToolEffect } from './team.js';
+import { findProblems, type Problem } from './problems.js';
+
+/** Options for `new ControlRoom()`. */
+export interface ControlRoomOptions {
+  /** Who may do what. Enforced and shown from this one definition. */
+  team: TeamDefinition;
+  /** The tools, as for `registerTool()`. Each one needs words under `team.tools`. */
+  tools: readonly ToolDefinition[];
+  /**
+   * Your own rules in code, on top of the team file; the most restrictive answer wins. `says` is
+   * the rule in one sentence: the page shows it, because a rule nobody can see looks like a fault.
+   */
+  rules?: readonly { readonly says: string; readonly policy: Policy }[];
+  /**
+   * What a waiting call would do, for the person who decides: `Pay €92 to Hill Mill`. With
+   * `show`, also what the arguments leave out, such as the text of a saved draft. Shown as text.
+   */
+  explain?: (action: Readonly<Action>, agent: { id: string; role: string }) => Explanation | string | undefined;
+  /** Tenant of the agents' tasks and of your resources. Default `default`. */
+  tenantId?: string;
+  /** Further guard options. `policy` and `onDecision` have their own fields here. */
+  guard?: Omit<GuardOptions, 'policy' | 'onDecision' | 'clock'>;
+  /** Every guard decision, for your log. */
+  onDecision?: (event: Readonly<GuardDecision>) => void;
+  /** Limits and hooks of the approval queue. */
+  approvals?: Omit<ApprovalQueueOptions, 'clock' | 'onHostError'>;
+  /** Receives errors thrown by your tool code. The model never sees them. Default: a process warning. */
+  onHostError?: (error: unknown) => void;
+  /** What people did in the room: approvals, refusals, pauses, switches. For your log. */
+  onPerson?: (event: PersonEvent) => void;
+  clock?: () => number;
+  /** Events kept for the page. Integer 10-100,000, default 500. Counters cover everything. */
+  keepEvents?: number;
+}
+/** A waiting call in words. */
+export interface Explanation {
+  says: string;
+  /** Something your own check found odd, such as `This is not the account on file.` Shown first, in red. */
+  warn?: string;
+  /** Things to read before deciding, by label. */
+  show?: Readonly<Record<string, string>>;
+}
+/** What became of one call. */
+export type RoomStatus = 'ran' | 'waiting' | 'refused' | 'failed' | 'declined' | 'expired';
+/** One line of the room's history. No arguments, no results. */
+export interface RoomEvent {
+  readonly at: number;
+  readonly agent: string;
+  readonly role: string;
+  readonly tool: string;
+  readonly on?: string;
+  readonly status: RoomStatus;
+  /** The denial code behind `refused` and `failed`. */
+  readonly code?: string;
+  /** Who said yes, when a person did. */
+  readonly by?: string;
+  /** The yes came from an earlier "and the next few like it". */
+  readonly standing?: true;
+}
+/** Something a person did in the room. */
+export interface PersonEvent {
+  readonly at: number;
+  readonly by: string;
+  readonly did: 'approved' | 'declined' | 'paused' | 'resumed' | 'switched-off' | 'switched-on' | 'ended-standing';
+  /** The agent kind, tool, action or standing yes it was about; `everyone` for a pause of all. */
+  readonly what: string;
+}
+/** One waiting call, as the page shows it. */
+export interface WaitingView {
+  readonly id: string;
+  readonly digest: string;
+  readonly agent: string;
+  readonly role: string;
+  readonly tool: string;
+  readonly does: string;
+  readonly effect: ToolEffect;
+  readonly on: string;
+  readonly recipient?: string;
+  /** The version of the resource this approval is for, when the tool gives one. */
+  readonly version?: string;
+  readonly sentence?: string;
+  readonly warn?: string;
+  readonly show?: Readonly<Record<string, string>>;
+  /** The exact arguments. Absent in a report unless asked for. They came from a model: show them as text. */
+  readonly args?: Json;
+  readonly since: number;
+  /** The agent had read text from outside before it asked. */
+  readonly afterOutsideText: boolean;
+  /** What it did to get that text, in the words of the team file. */
+  readonly outsideText?: string;
+  /** How often a person already said yes to the same thing. */
+  readonly before: number;
+  readonly canRepeat: boolean;
+}
+/** A yes that covers the next few calls like the one a person saw. */
+export interface StandingView {
+  readonly id: string;
+  readonly by: string;
+  readonly role: string;
+  readonly agent: string;
+  readonly does: string;
+  readonly on: string;
+  readonly left: number;
+  readonly until: number;
+}
+/** One permission of one kind of agent, with what happened to it. */
+export interface PermissionView {
+  readonly tool: string;
+  readonly does: string;
+  readonly effect: ToolEffect;
+  readonly on: readonly { readonly id: string; readonly name: string; readonly ask: boolean }[];
+  /** Whether a person is asked: never, for some resources, or always. */
+  readonly ask: 'never' | 'some' | 'always';
+  readonly because?: string;
+  readonly off: boolean;
+  /** Calls that ran without anyone being asked. */
+  readonly ran: number;
+  /** Calls a person was asked about, a standing yes included. */
+  readonly asked: number;
+  /** Calls to this tool for something, or someone, that is not on the list. */
+  readonly refused: number;
+}
+/** One kind of agent. */
+export interface RoleView {
+  readonly role: string;
+  readonly job: string;
+  readonly owner?: string;
+  /** How many agents of this kind are at work. */
+  readonly agents: number;
+  readonly paused: boolean;
+  readonly can: readonly PermissionView[];
+  /** Calls it made to tools it has no permission for. */
+  readonly tried: readonly { readonly tool: string; readonly does: string; readonly times: number }[];
+  readonly sendsTo: readonly string[];
+  readonly maxCalls: number;
+  readonly hours: number;
+  /** Most calls made by one agent of this kind. */
+  readonly mostCalls: number;
+  readonly counts: Readonly<Record<RoomStatus, number>>;
+}
+/** Everything the page shows. Plain JSON. */
+export interface RoomSnapshot {
+  readonly kind: 'agent-guard-control-room';
+  readonly schemaVersion: 1;
+  readonly name: string;
+  readonly at: number;
+  readonly paused: boolean;
+  readonly counts: Readonly<Record<RoomStatus, number>>;
+  readonly waitingTotal: number;
+  /** Of these, how many have waited an hour or more. */
+  readonly waitingLong: number;
+  /** Questions refused because too many were already waiting. */
+  readonly turnedAway: number;
+  /** The oldest waiting calls, at most 50. */
+  readonly waiting: readonly WaitingView[];
+  readonly standing: readonly StandingView[];
+  readonly problems: readonly Problem[];
+  readonly roles: readonly RoleView[];
+  readonly tools: readonly {
+    readonly tool: string;
+    readonly does: string;
+    readonly effect: ToolEffect;
+    readonly off: boolean;
+    /** No agent has it. */
+    readonly unused: boolean;
+  }[];
+  readonly events: readonly RoomEvent[];
+  /** The rules your code added, in your words. */
+  readonly rules: readonly string[];
+}
+/** Says yes, once or also to the next few calls like it. */
+export interface ApproveOptions {
+  /** Who decided, from your own sign-in. */
+  by: string;
+  /** The digest the person was shown. When given, it must match the waiting call. */
+  digest?: string;
+  /** Also approve the next `calls` calls by the same agent, with the same tool, resource and recipient. */
+  next?: { calls: number; minutes: number };
+}
+/** One running agent. Give the model `tools` and send its calls to `call`. */
+export interface RoomAgent {
+  readonly id: string;
+  readonly role: string;
+  /** Only the tools this kind of agent has: the model never hears of the others. */
+  readonly tools: readonly ToolSpec[];
+  /** The dispatcher for this agent, as the provider adapters take it. */
+  readonly call: Dispatcher;
+  /** Ends it for good. Do this when its work is done: the room then forgets it, and the id is free again. */
+  stop(): void;
+}
+
+type Counts = Record<RoomStatus, number>;
+type Running = { task: TaskHandle; handle: RoomAgent; deadline: number; busy: number; stopped: boolean };
+type RoleState = {
+  role: Role;
+  agents: Map<string, Running>;
+  counts: Counts;
+  tools: Map<string, { ran: number; asked: number; refused: number }>;
+  tried: Map<string, number>;
+  mostCalls: number;
+  busiest: string | undefined;
+  /** Shared by every agent of the kind. */
+  specs: readonly ToolSpec[];
+};
+type Standing = {
+  id: string;
+  key: string;
+  by: string;
+  role: string;
+  tool: string;
+  agent: string;
+  on: string;
+  left: number;
+  until: number;
+  outside: boolean;
+};
+
+const none = (): Counts => ({ ran: 0, waiting: 0, refused: 0, failed: 0, declined: 0, expired: 0 });
+const MAX_SHOWN = 50;
+const MAX_TEXT = 20_000;
+const MAX_KEYS = 10_000;
+
+/** How many agents are past their time. They start in order, so those come first. */
+function overdue(agents: Iterable<Running>, now: number): number {
+  let count = 0;
+  for (const agent of agents) {
+    if (agent.deadline > now) break;
+    count += 1;
+  }
+  return count;
+}
+/** Long text is cut, and says so: a person must know there is more. */
+const cut = (text: string): string =>
+  text.length > MAX_TEXT
+    ? `${text.slice(0, MAX_TEXT)}… [cut here, ${text.length.toLocaleString('en-US')} characters in all]`
+    : text;
+
+function person(by: unknown): string {
+  if (typeof by !== 'string' || by.trim() === '' || by.length > 200) throw new AdapterError('INVALID_OPTIONS', 'BY');
+  return by;
+}
+function count(value: unknown, min: number, max: number, name: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max)
+    throw new AdapterError('INVALID_OPTIONS', name);
+  return value;
+}
+
+/**
+ * Runs a team of agents behind one guard and keeps what a person needs to see: who may do
+ * what, what is waiting for a yes, what happened and what looks wrong. The team file is both
+ * what the guard enforces and what the page is drawn from.
+ *
+ * State is in memory and belongs to this process. Create every agent with `start()`: a task made
+ * on `guard` directly is refused, so nothing runs that the page does not show.
+ */
+export class ControlRoom {
+  /** The guard behind the room, for its snapshot and tool functions. */
+  readonly guard: AgentGuard;
+  readonly #team: Team;
+  readonly #options: ControlRoomOptions;
+  readonly #tenant: string;
+  readonly #rules: readonly string[];
+  readonly #clock: () => number;
+  readonly #keep: number;
+  readonly #queue: ApprovalQueue;
+  readonly #roles = new Map<string, RoleState>();
+  readonly #agents = new Map<string, string>();
+  readonly #tasks = new Map<string, Running>();
+  readonly #off = new Set<string>();
+  readonly #paused = new Set<string>();
+  #allPaused = false;
+  #events: RoomEvent[] = [];
+  readonly #counts = none();
+  #standing: Standing[] = [];
+  #standingId = 0;
+  #unheard = 0;
+  readonly #yes = new Map<string, number>();
+  readonly #approvedBy = new Map<string, { by: string; standing: boolean }>();
+  /** Agents that read text from outside, and what they did to get it. */
+  readonly #outside = new Map<string, string | undefined>();
+  /** Approvals being carried out: the guard's own decision is what goes into the history. */
+  readonly #deciding = new Set<string>();
+
+  constructor(options: ControlRoomOptions) {
+    if (options === null || typeof options !== 'object' || !Array.isArray(options.tools))
+      throw new AdapterError('INVALID_OPTIONS');
+    for (const hook of [options.explain, options.onDecision, options.onPerson, options.onHostError, options.clock])
+      if (hook !== undefined && typeof hook !== 'function') throw new AdapterError('INVALID_OPTIONS');
+    this.#options = options;
+    const rules = options.rules ?? [];
+    if (!Array.isArray(rules)) throw new AdapterError('INVALID_OPTIONS', 'RULES');
+    this.#rules = Object.freeze(
+      rules.map(rule => {
+        if (typeof rule?.says !== 'string' || rule.says.trim() === '' || typeof rule.policy !== 'function')
+          throw new AdapterError('INVALID_OPTIONS', 'RULES');
+        return rule.says.slice(0, 500);
+      }),
+    );
+    this.#team = readTeam(options.team);
+    this.#tenant = options.tenantId ?? 'default';
+    this.#clock = options.clock ?? Date.now;
+    this.#keep = options.keepEvents === undefined ? 500 : count(options.keepEvents, 10, 100_000, 'KEEP_EVENTS');
+    const known = new Set(options.tools.map(tool => tool.name));
+    for (const name of this.#team.tools.keys())
+      if (!known.has(name)) throw new AdapterError('INVALID_OPTIONS', `team.tools.${name}: no such tool`);
+    for (const name of known)
+      if (!this.#team.tools.has(name))
+        throw new AdapterError('INVALID_OPTIONS', `team.tools.${name}: say in words what this tool does`);
+    // The team file is asked twice: a rule of yours may take a while, and a pause during it must count.
+    this.guard = new AgentGuard({
+      ...options.guard,
+      clock: this.#clock,
+      policy: rules.length ? combinePolicies(this.#rule, ...rules.map(rule => rule.policy), this.#rule) : this.#rule,
+      onDecision: event => {
+        this.#record(event);
+        options.onDecision?.(event);
+      },
+    });
+    registerApprovedTools(this.guard, options.tools);
+    const { onPending: _, ...queueOptions } = options.approvals ?? {};
+    this.#queue = new ApprovalQueue({
+      // `onPending` is called by the room itself, once it knows whose call it is.
+      ...queueOptions,
+      clock: this.#clock,
+      ...(options.onHostError ? { onHostError: options.onHostError } : {}),
+      onSettled: (entry, outcome) => {
+        this.#settled(entry, outcome);
+        options.approvals?.onSettled?.(entry, outcome);
+      },
+    });
+    for (const role of this.#team.roles.values())
+      this.#roles.set(role.name, {
+        role,
+        agents: new Map(),
+        counts: none(),
+        tools: new Map(),
+        tried: new Map(),
+        mostCalls: 0,
+        busiest: undefined,
+        specs: toolSpecs(this.guard, [...role.rules.keys()]),
+      });
+  }
+
+  /** The team file, the pauses and the switches as one guard policy. */
+  #rule: Policy = (action, task) => {
+    const name = this.#agents.get(task.id);
+    const role = name === undefined ? undefined : this.#team.roles.get(name);
+    const rule = role?.rules.get(action.tool);
+    if (!role || !rule) return 'deny';
+    if (this.#allPaused || this.#paused.has(role.name) || this.#off.has(action.tool)) return 'deny';
+    return asksFor(rule, action.resourceId) ? 'require_approval' : 'allow';
+  };
+
+  #push(event: RoomEvent): void {
+    this.#events.push(Object.freeze(event));
+    // Trimmed in blocks, so a busy room does not shift the whole list on every call.
+    if (this.#events.length > this.#keep * 2) this.#events = this.#events.slice(-this.#keep);
+    this.#counts[event.status] += 1;
+    const state = this.#roles.get(event.role);
+    if (state) state.counts[event.status] += 1;
+  }
+  #tally(state: RoleState, tool: string, key: 'ran' | 'asked' | 'refused'): void {
+    const tally = state.tools.get(tool) ?? { ran: 0, asked: 0, refused: 0 };
+    tally[key] += 1;
+    state.tools.set(tool, tally);
+  }
+  /** The history is written from the guard's own decisions, not from what a caller reports. */
+  #record(event: Readonly<GuardDecision>): void {
+    const role = this.#agents.get(event.taskId);
+    const state = role === undefined ? undefined : this.#roles.get(role);
+    if (!role || !state) return;
+    if (event.untrusted && !this.#outside.has(event.taskId))
+      this.#outside.set(event.taskId, this.#team.tools.get(event.tool ?? '')?.does);
+    if (event.outcome === 'allowed') return;
+    // Absent when the model named a tool that does not exist.
+    const tool = event.tool ?? '';
+    // Any name may come from the model: only the team's own tools are kept by name.
+    const known = this.#team.tools.has(tool);
+    const yes = event.actionId === undefined ? undefined : this.#approvedBy.get(event.actionId);
+    if (event.actionId !== undefined) this.#approvedBy.delete(event.actionId);
+    const status = event.outcome === 'succeeded' ? 'ran' : event.outcome === 'failed' ? 'failed' : 'refused';
+    if (status === 'refused') {
+      if (known && state.role.rules.has(tool)) {
+        // Only what the team file itself refused: a pause or a used-up budget says nothing about the list.
+        if (event.code === 'GRANT_DENIED' || event.code === 'RECIPIENT_DENIED') this.#tally(state, tool, 'refused');
+      } else if (known) state.tried.set(tool, (state.tried.get(tool) ?? 0) + 1);
+    } else {
+      if (!yes) this.#tally(state, tool, 'ran');
+      const agent = this.#tasks.get(event.taskId);
+      const calls = agent ? this.guard.snapshot(agent.task).calls : 0;
+      if (calls > state.mostCalls) [state.mostCalls, state.busiest] = [calls, event.taskId];
+    }
+    this.#push({
+      at: this.#clock(),
+      agent: event.taskId,
+      role,
+      tool: known ? tool : 'unknown tool',
+      ...(event.resourceId === undefined ? {} : { on: event.resourceId }),
+      status,
+      ...(event.code === undefined ? {} : { code: event.code }),
+      ...(yes === undefined ? {} : { by: yes.by, ...(yes.standing ? { standing: true as const } : {}) }),
+    });
+  }
+  #settled(entry: PendingApproval, outcome: DispatchOutcome): void {
+    const found = this.#owner.get(entry.actionId);
+    this.#owner.delete(entry.actionId);
+    if (!found || outcome.status !== 'denied') return;
+    const status = outcome.code === 'APPROVAL_REJECTED' ? 'declined' : 'expired';
+    // Anything the guard itself refused is already in the history.
+    if (
+      status === 'expired' &&
+      !['APPROVAL_TIMEOUT', 'APPROVAL_CANCELLED', 'TASK_EXPIRED', 'TASK_REVOKED'].includes(outcome.code)
+    )
+      return;
+    if (this.#deciding.has(entry.actionId)) return;
+    this.#push({
+      at: this.#clock(),
+      ...found,
+      tool: entry.tool,
+      on: entry.action.resourceId,
+      status,
+      code: outcome.code,
+    });
+  }
+  readonly #owner = new Map<string, { agent: string; role: string }>();
+
+  #key(agent: string, action: Readonly<Action>): string {
+    return JSON.stringify([
+      agent,
+      action.tool,
+      action.resourceId,
+      action.recipient ?? null,
+      action.resourceVersion ?? null,
+    ]);
+  }
+  #standingFor(agent: string, action: Readonly<Action>): Standing | undefined {
+    const now = this.#clock();
+    this.#standing = this.#standing.filter(item => item.left > 0 && item.until > now);
+    const key = this.#key(agent, action);
+    return this.#standing.find(item => item.key === key);
+  }
+
+  /** Not a guard decision, so it is written here: the question never reached a person. */
+  #turnedAway(state: RoleState, agent: string, tool: string): void {
+    this.#unheard += 1;
+    this.#push({
+      at: this.#clock(),
+      agent,
+      role: state.role.name,
+      tool,
+      status: 'refused',
+      code: 'APPROVAL_QUEUE_FULL',
+    });
+  }
+
+  /** Starts one agent of a kind from the team file. `id` defaults to the kind, for teams with one of each. */
+  start(role: string, options: { id?: string; principalId?: string; tenantId?: string } = {}): RoomAgent {
+    const state = this.#roles.get(role);
+    if (!state) throw new AdapterError('INVALID_OPTIONS', 'ROLE');
+    const definition = state.role;
+    const id = options.id ?? role;
+    const task = this.guard.createTask({
+      id,
+      principalId: options.principalId ?? `agent:${role}`,
+      tenantId: options.tenantId ?? this.#tenant,
+      grants: [...definition.rules.values()].map(rule => ({ tool: rule.tool, resources: rule.on })),
+      allowedRecipients: definition.sendsTo,
+      budget: taskBudget({
+        maxCalls: definition.maxCalls,
+        ttlMs: Math.round(definition.hours * 3_600_000),
+        maxConcurrent: definition.maxConcurrent,
+        maxCost: definition.maxCost,
+        clock: this.#clock,
+      }),
+    });
+    this.#agents.set(id, role);
+    let running: Running;
+    const dispatch = createDispatcher(
+      { guard: this.guard, task },
+      { approvals: this.#queue, ...(this.#options.onHostError ? { onHostError: this.#options.onHostError } : {}) },
+    );
+    const answer: Dispatcher = async (request: ToolCall, callOptions) => {
+      const outcome = await dispatch(request, callOptions);
+      if (outcome.status === 'denied' && outcome.code === 'APPROVAL_QUEUE_FULL')
+        this.#turnedAway(state, id, outcome.tool);
+      if (outcome.status !== 'waiting_for_approval') return outcome;
+      const entry = this.#queue.get(outcome.actionId);
+      if (!entry) return outcome;
+      this.#tally(state, entry.tool, 'asked');
+      this.#owner.set(entry.actionId, { agent: id, role });
+      const standing = this.#standingFor(id, entry.action);
+      // Outside text read since the yes was given could be what is asking now: a person looks again.
+      // And a call your own check would mark in red was not what they said yes to.
+      if (standing && (standing.outside || !this.#outside.has(id)) && !this.#odd(entry.action, id, role)) {
+        standing.left -= 1;
+        this.#approvedBy.set(entry.actionId, { by: standing.by, standing: true });
+        return this.#carryOut(entry.actionId, standing.by);
+      }
+      this.#push({
+        at: this.#clock(),
+        agent: id,
+        role,
+        tool: entry.tool,
+        on: entry.action.resourceId,
+        status: 'waiting',
+      });
+      try {
+        this.#options.approvals?.onPending?.(entry);
+      } catch {
+        // Hooks observe; the call still waits.
+      }
+      return outcome;
+    };
+    const call: Dispatcher = async (request, callOptions) => {
+      running.busy += 1;
+      try {
+        return await answer(request, callOptions);
+      } finally {
+        running.busy -= 1;
+        this.#forget(id, running);
+      }
+    };
+    const handle: RoomAgent = Object.freeze({
+      id,
+      role,
+      tools: state.specs,
+      call,
+      stop: () => {
+        if (running.stopped) return;
+        running.stopped = true;
+        this.guard.revokeTask(task);
+        state.agents.delete(id);
+        if (state.busiest === id) [state.mostCalls, state.busiest] = [0, undefined];
+        this.#standing = this.#standing.filter(item => item.agent !== id);
+        this.#queue.pending(); // drops what it had waiting
+        this.#forget(id, running);
+      },
+    });
+    running = { task, handle, deadline: this.#clock() + definition.hours * 3_600_000, busy: 0, stopped: false };
+    this.#tasks.set(id, running);
+    state.agents.set(id, running);
+    return handle;
+  }
+  /** Lets go of a stopped agent once its last call is over, so its ID can be used again. */
+  #forget(id: string, running: Running): void {
+    if (!running.stopped || running.busy > 0 || this.#tasks.get(id) !== running) return;
+    this.guard.retireTask(running.task);
+    this.#tasks.delete(id);
+    this.#agents.delete(id);
+    this.#outside.delete(id);
+  }
+  /** What your code says about a call. A thrown error counts as a warning when nobody is looking. */
+  #explained(action: Readonly<Action>, id: string, role: string): Explanation | undefined {
+    const answer = this.#options.explain?.(action, { id, role });
+    return typeof answer === 'string' ? { says: answer } : answer;
+  }
+  #odd(action: Readonly<Action>, id: string, role: string): boolean {
+    try {
+      return this.#explained(action, id, role)?.warn !== undefined;
+    } catch {
+      return true;
+    }
+  }
+  /** Ids of the agents at work. */
+  agentIds(): readonly string[] {
+    return [...this.#roles.values()].flatMap(state => [...state.agents.keys()]);
+  }
+  /** A running agent by id. */
+  agent(id: string): RoomAgent | undefined {
+    const role = this.#agents.get(id);
+    return role === undefined ? undefined : this.#roles.get(role)?.agents.get(id)?.handle;
+  }
+
+  #did(by: string, did: PersonEvent['did'], what: string): void {
+    try {
+      this.#options.onPerson?.(Object.freeze({ at: this.#clock(), by, did, what }));
+    } catch {
+      // Hooks observe; they cannot change what a person decided.
+    }
+  }
+  async #carryOut(actionId: string, by: string): Promise<DispatchOutcome> {
+    const id = this.#owner.get(actionId)?.agent ?? '';
+    const running = this.#tasks.get(id);
+    if (running) running.busy += 1;
+    this.#deciding.add(actionId);
+    try {
+      return await this.#queue.approve(actionId, { approverId: by });
+    } finally {
+      this.#deciding.delete(actionId);
+      this.#approvedBy.delete(actionId);
+      if (running) {
+        running.busy -= 1;
+        this.#forget(id, running);
+      }
+    }
+  }
+  /** A person says yes. The call runs now, and the outcome comes back here and to `approvals.onSettled`. */
+  async approve(actionId: string, options: ApproveOptions): Promise<DispatchOutcome> {
+    const by = person(options?.by);
+    const entry = this.#queue.get(actionId);
+    const owner = this.#owner.get(actionId);
+    if (!entry || !owner) throw new AdapterError('APPROVAL_NOT_FOUND');
+    if (options.digest !== undefined && options.digest !== entry.digest)
+      throw new AdapterError('APPROVAL_NOT_ACCEPTED', 'DIGEST');
+    let next: { calls: number; minutes: number } | undefined;
+    if (options.next !== undefined) {
+      if (this.#team.tools.get(entry.tool)?.everyTime) throw new AdapterError('INVALID_OPTIONS', 'EVERY_TIME');
+      if (this.#odd(entry.action, owner.agent, owner.role)) throw new AdapterError('INVALID_OPTIONS', 'WARNED');
+      next = {
+        calls: count(options.next?.calls, 1, 50, 'NEXT_CALLS'),
+        minutes: count(options.next?.minutes, 1, 1_440, 'NEXT_MINUTES'),
+      };
+    }
+    const key = this.#key(owner.agent, entry.action);
+    // As it was when the person decided: what the agent reads while the call runs is news to them.
+    const outside = this.#outside.has(owner.agent);
+    this.#approvedBy.set(actionId, { by, standing: false });
+    this.#did(by, 'approved', actionId);
+    const outcome = await this.#carryOut(actionId, by);
+    if (outcome.status !== 'ok') return outcome;
+    if (this.#yes.size >= MAX_KEYS) this.#yes.delete(this.#yes.keys().next().value!);
+    this.#yes.set(key, (this.#yes.get(key) ?? 0) + 1);
+    if (next) {
+      this.#standing = this.#standing.filter(item => item.key !== key);
+      this.#standing.push({
+        id: `s${++this.#standingId}`,
+        outside,
+        key,
+        by,
+        ...owner,
+        tool: entry.tool,
+        on: entry.action.resourceId,
+        left: next.calls,
+        until: this.#clock() + next.minutes * 60_000,
+      });
+    }
+    return outcome;
+  }
+  /** A person says no. Nothing runs. */
+  decline(actionId: string, options: { by: string }): void {
+    const by = person(options?.by);
+    this.#queue.reject(actionId);
+    this.#did(by, 'declined', actionId);
+  }
+  /** Ends a standing yes early. */
+  endStanding(id: string, options: { by: string }): void {
+    const by = person(options?.by);
+    const before = this.#standing.length;
+    this.#standing = this.#standing.filter(item => item.id !== id);
+    if (this.#standing.length !== before) this.#did(by, 'ended-standing', id);
+  }
+  /**
+   * Refuses every new call of one kind of agent, or of all of them. Counters, budgets and what
+   * the agents have read stay as they are. A call already running finishes.
+   */
+  pause(role: string | undefined, options: { by: string }): void {
+    this.#setPause(role, person(options?.by), true);
+  }
+  resume(role: string | undefined, options: { by: string }): void {
+    this.#setPause(role, person(options?.by), false);
+  }
+  #setPause(role: string | undefined, by: string, on: boolean): void {
+    if (role === undefined) this.#allPaused = on;
+    else if (!this.#roles.has(role)) throw new AdapterError('INVALID_OPTIONS', 'ROLE');
+    else if (on) this.#paused.add(role);
+    else this.#paused.delete(role);
+    this.#did(by, on ? 'paused' : 'resumed', role ?? 'everyone');
+  }
+  /** Switches one tool off or on for every agent. */
+  switchTool(tool: string, on: boolean, options: { by: string }): void {
+    const by = person(options?.by);
+    if (!this.#team.tools.has(tool)) throw new AdapterError('INVALID_OPTIONS', 'TOOL');
+    if (on) this.#off.delete(tool);
+    else this.#off.add(tool);
+    this.#did(by, on ? 'switched-on' : 'switched-off', tool);
+  }
+
+  #waiting(entry: PendingApproval, withArguments: boolean): WaitingView | undefined {
+    const owner = this.#owner.get(entry.actionId);
+    const words = this.#team.tools.get(entry.tool);
+    if (!owner || !words) return undefined;
+    const { action } = entry;
+    const from = this.#outside.get(owner.agent);
+    const size = withArguments ? JSON.stringify(action.args).length : 0;
+    let sentence: string | undefined;
+    let show: Record<string, string> | undefined;
+    let warn: string | undefined;
+    if (withArguments)
+      try {
+        const answer = this.#explained(action, owner.agent, owner.role);
+        const said = answer?.says;
+        if (typeof said === 'string' && said.trim() !== '') sentence = said.slice(0, 500);
+        if (typeof answer?.warn === 'string') warn = answer.warn.slice(0, 500);
+        if (answer?.show)
+          show = Object.fromEntries(Object.entries(answer.show).map(([label, value]) => [label, cut(String(value))]));
+      } catch {
+        // Without the sentence the person still sees the tool, the resource and the arguments.
+      }
+    return Object.freeze({
+      id: entry.actionId,
+      digest: entry.digest,
+      ...owner,
+      tool: entry.tool,
+      does: words.does,
+      effect: words.effect,
+      on: words.names?.[action.resourceId] ?? action.resourceId,
+      ...(action.recipient === undefined ? {} : { recipient: action.recipient }),
+      ...(action.resourceVersion === undefined ? {} : { version: action.resourceVersion }),
+      ...(sentence === undefined ? {} : { sentence }),
+      ...(warn === undefined ? {} : { warn }),
+      ...(show === undefined ? {} : { show }),
+      ...(withArguments ? { args: size > MAX_TEXT ? cut(JSON.stringify(action.args)) : action.args } : {}),
+      since: entry.queuedAt,
+      afterOutsideText: this.#outside.has(owner.agent),
+      ...(from === undefined ? {} : { outsideText: from }),
+      before: this.#yes.get(this.#key(owner.agent, action)) ?? 0,
+      canRepeat: words.everyTime !== true,
+    });
+  }
+  /** Everything the page shows, as plain JSON. Pass `arguments: false` to leave out what the calls would send. */
+  snapshot(options: { arguments?: boolean } = {}): RoomSnapshot {
+    const now = this.#clock();
+    const pending = this.#queue.pending();
+    const held = new Set<string>();
+    const always = new Set(
+      this.guard
+        .describe()
+        .tools.filter(tool => tool.requiresApproval)
+        .map(tool => tool.name),
+    );
+    const roles: RoleView[] = [...this.#roles.values()].map(({ role, agents, counts, tools, tried, mostCalls }) =>
+      Object.freeze({
+        role: role.name,
+        job: role.job,
+        ...(role.owner === undefined ? {} : { owner: role.owner }),
+        agents: agents.size - overdue(agents.values(), now),
+        paused: this.#allPaused || this.#paused.has(role.name),
+        can: [...role.rules.values()].map(rule => {
+          held.add(rule.tool);
+          const words = this.#team.tools.get(rule.tool)!;
+          // `on: ['*'], ask: ['x']` is everything, except that x asks: both have to be on the page.
+          const places = [...rule.on, ...[...rule.ask].filter(id => !rule.on.includes(id))];
+          const on = places.map(id => ({
+            id,
+            name: words.names?.[id] ?? (id === '*' ? 'everything' : id),
+            ask: always.has(rule.tool) || asksFor(rule, id),
+          }));
+          const asking = on.filter(item => item.ask).length;
+          return Object.freeze({
+            tool: rule.tool,
+            does: words.does,
+            effect: words.effect,
+            on,
+            ask: asking === 0 ? 'never' : asking === on.length ? 'always' : 'some',
+            ...(rule.because === undefined ? {} : { because: rule.because }),
+            off: this.#off.has(rule.tool),
+            ...(tools.get(rule.tool) ?? { ran: 0, asked: 0, refused: 0 }),
+          } satisfies PermissionView);
+        }),
+        tried: [...tried].map(([tool, times]) => ({ tool, does: this.#team.tools.get(tool)!.does, times })),
+        sendsTo: role.sendsTo,
+        maxCalls: role.maxCalls,
+        hours: role.hours,
+        mostCalls,
+        counts: { ...counts },
+      }),
+    );
+    this.#standing = this.#standing.filter(item => item.left > 0 && item.until > now);
+    const waiting = pending
+      .slice(0, MAX_SHOWN)
+      .map(entry => this.#waiting(entry, options.arguments !== false))
+      .filter(item => item !== undefined);
+    const base = {
+      kind: 'agent-guard-control-room' as const,
+      schemaVersion: 1 as const,
+      name: this.#team.name,
+      at: now,
+      paused: this.#allPaused,
+      counts: { ...this.#counts },
+      waitingTotal: pending.length,
+      waitingLong: pending.filter(entry => now - entry.queuedAt >= 3_600_000).length,
+      turnedAway: this.#unheard,
+      waiting,
+      standing: this.#standing.map(({ id, by, role, agent, tool, on, left, until }) => {
+        const words = this.#team.tools.get(tool)!;
+        return { id, by, role, agent, does: words.does, on: words.names?.[on] ?? on, left, until };
+      }),
+      roles,
+      tools: [...this.#team.tools].map(([tool, words]) => ({
+        tool,
+        does: words.does,
+        effect: words.effect,
+        off: this.#off.has(tool),
+        unused: !held.has(tool),
+      })),
+      events: this.#events.slice(-this.#keep),
+      rules: this.#rules,
+    };
+    return Object.freeze({ ...base, problems: findProblems(base, this.guard.describe()) });
+  }
+}

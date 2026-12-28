@@ -1,4 +1,4 @@
-import type { Agent, Finding, Mediator, ScanResult, Severity } from './types.js';
+import type { Agent, Capability, CapabilityState, Finding, Mediator, ScanResult, Severity } from './types.js';
 import { CAPABILITIES, CAPABILITY_LABELS, SEVERITY_ORDER } from './types.js';
 import { authority, describeLevel } from './authority.js';
 import { RULES, RULES_BY_ID } from './rules/index.js';
@@ -51,7 +51,10 @@ function where(finding: Finding): string {
 export function groupFindings(findings: readonly Finding[]): { finding: Finding; also: Finding[] }[] {
   const groups = new Map<string, { finding: Finding; also: Finding[] }>();
   for (const finding of findings) {
-    const key = `${finding.ruleId}\0${finding.severity}\0${finding.confidence}\0${finding.message}\0${finding.fix ?? ''}`;
+    // Notes with the same fix are one entry even when each names its own agent: eleven agents with
+    // the same model alias are one thing to know, not eleven.
+    const message = finding.severity === 'info' && finding.fix ? '' : finding.message;
+    const key = `${finding.ruleId}\0${finding.severity}\0${finding.confidence}\0${message}\0${finding.fix ?? ''}`;
     const group = groups.get(key);
     if (group) group.also.push(finding);
     else groups.set(key, { finding, also: [] });
@@ -148,12 +151,34 @@ function sameVia(via: string): string {
   return /^mcp__.+__\*$/.test(via) ? via.slice(0, -3) : via;
 }
 
+/**
+ * Servers the scan knows nothing about, when they are the only path to four or more capabilities.
+ * They could do anything: one line says so, not one per capability.
+ */
+export function unknownServers(states: Record<Capability, CapabilityState>): {
+  servers: readonly string[];
+  covers: (state: CapabilityState) => boolean;
+} {
+  const only = (state: CapabilityState): string | undefined => {
+    const via = [...new Set(state.grants.map(grant => sameVia(grant.via)))];
+    return state.value === 'unknown' && via.length === 1 && via[0]!.startsWith('mcp__') ? via[0] : undefined;
+  };
+  const seen = CAPABILITIES.map(capability => only(states[capability])).filter(item => item !== undefined);
+  const servers = [...new Set(seen)].filter(server => seen.filter(item => item === server).length >= 4);
+  return { servers, covers: state => servers.includes(only(state) ?? '') };
+}
+
 function authorityLines(agent: Agent): string[] {
   const a = authority(agent);
   const lines: string[] = [];
+  const folded = unknownServers(a);
+  for (const server of folded.servers)
+    lines.push(
+      `${'not known'.padEnd(22)} ${'see its server'.padEnd(19)} what the tools of ${server} do is not in these files`,
+    );
   for (const capability of CAPABILITIES) {
     const state = a[capability];
-    if (state.value === 'no') continue;
+    if (state.value === 'no' || folded.covers(state)) continue;
     const ordered = [...state.grants].sort((a, b) => (a.approval === b.approval ? 0 : a.approval === 'auto' ? -1 : 1));
     const via = [...new Set(ordered.map(grant => sameVia(grant.via)))].slice(0, 3).join(', ');
     lines.push(`${CAPABILITY_LABELS[capability].padEnd(22)} ${describeLevel(state).padEnd(19)} via ${via}`);

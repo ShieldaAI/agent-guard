@@ -14,11 +14,16 @@
     "./decide": {
       "types": "./dist/decide-entry.d.ts",
       "import": "./dist/decide-entry.js"
+    },
+    "./control": {
+      "types": "./dist/control-entry.d.ts",
+      "import": "./dist/control-entry.js"
     }
   },
   "bin": {
     "agent-guard-explain": "./dist/explain-cli.js",
-    "agent-guard-decide": "./dist/decide-cli.js"
+    "agent-guard-decide": "./dist/decide-cli.js",
+    "agent-guard-connect": "./dist/connect-cli.js"
   },
   "files": [
     "dist",

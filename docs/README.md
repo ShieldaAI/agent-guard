@@ -19,6 +19,7 @@ example. The [glossary](glossary.md) defines the terms.
 | [Package guide](package-guide.md) | Which package to install for what. |
 | [Connect your model or framework](guides/integrations.md) | Anthropic, OpenAI, Gemini, Bedrock, Vercel AI SDK, OpenAI Agents SDK, LangChain, and guarded tools for MCP clients such as Claude Code. |
 | [Runtime comparison](runtime-comparison.md) | The guard and the decision server beside AgentCore Policy, Permit, Cerbos, OPA, MCP gateways and guardrails, from their own docs. |
+| [Control room](control-room.md) | Preview: one team file, and a page where people see who may do what, what is waiting and what looks wrong. |
 | [Decision API](decide-api.md) | Preview: the guard decides, your Python agent or MCP gateway runs the tool. HTTP routes, configuration, limits. |
 | [Delegation](guides/delegation.md) | Hand part of a task to a sub-agent. |
 | [Audit log](guides/audit-log.md) | Record every decision. |

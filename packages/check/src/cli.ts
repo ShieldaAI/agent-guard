@@ -47,10 +47,11 @@ import { formatDiff, planFixes } from './fix.js';
 import { RULES } from './rules/index.js';
 import type { TextFile } from './model.js';
 import { oneLine } from './text.js';
+import { formatHtml } from './html.js';
 import { formatBackstage, formatGitlabCodeQuality, formatGitlabSast, isEntityRef, ownerRef } from './integrations.js';
 import { formatReposInventory, formatReposJson, formatReposMarkdown, formatReposText, scanRepos } from './repos.js';
 
-const FORMATS = ['text', 'json', 'sarif', 'markdown', 'inventory', 'gitlab', 'gitlab-sast', 'backstage'];
+const FORMATS = ['text', 'json', 'sarif', 'markdown', 'inventory', 'gitlab', 'gitlab-sast', 'backstage', 'html'];
 const REPOS_FORMATS = ['text', 'json', 'markdown', 'inventory'];
 
 const MAX_INPUT_BYTES = 16 * 1024 * 1024;
@@ -104,8 +105,9 @@ for live evidence with --live or --agent-map-url, or for branch rules with --git
 Output:
   --format <format>                    text (default), json, sarif (GitHub code scanning), markdown
                                        (a PR comment), inventory (an auditor's export), gitlab (GitLab
-                                       Code Quality), gitlab-sast (GitLab security report) or
-                                       backstage (Backstage catalog entities)
+                                       Code Quality), gitlab-sast (GitLab security report),
+                                       backstage (Backstage catalog entities) or html (one page in
+                                       plain words, to read, send or print)
   --output <file>                      Write the report to a file instead of stdout
   --catalog-component <ref>            backstage: the component the agents belong to
                                        (default component:default/<folder name>)
@@ -678,6 +680,7 @@ function render(
   if (format === 'sarif') return formatSarif(result, diff ? diff.added : result.findings);
   if (format === 'markdown') return formatMarkdown(result, diff);
   if (format === 'inventory') return formatInventory(result);
+  if (format === 'html') return formatHtml(result);
   return formatText(result, diff);
 }
 

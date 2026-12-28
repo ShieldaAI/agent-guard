@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Control room (preview): a page for the people behind the agents.** One team file says in plain
+  words which kind of agent may do what, and what a person must approve. The guard enforces it and the
+  page is drawn from it: what is waiting, what looks wrong and what to do about it, who may do what,
+  and what happened, as a picture to play back. People can say yes once or to the next few, say no,
+  pause one kind of agent or all, and switch a tool off. `controlReport()` writes the same page as
+  one file to send. New: `@shieldaai/agent-guard-adapters/control`
+  ([guide](docs/control-room.md)).
+- **`agent-guard-connect`**: an MCP server that gives one Claude Code, Codex or Cursor agent its own
+  tools from the control room, with a key of its own.
+- **Check: `--format html`** writes one page in plain words: what to fix, and what each agent can do
+  without asking, after asking, or not clearly from the files.
+- **Check: shorter text output.** A server the files say nothing about takes one line instead of one
+  per capability, and notes with the same fix are one entry.
 - **Decision events name the resource on refusals.** `onDecision` now gives `resourceId` when
   `prepare` refuses a call after the tool resolved it: a resource outside the grant, another tenant,
   a recipient, a budget or a policy. A task with no grant at all for the tool is still refused before
