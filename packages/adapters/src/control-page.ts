@@ -136,7 +136,9 @@ function drawMap(r,got,key){var svg=$('map'),W=svg.clientWidth;if(!W)return;
   var a=s('text',{x:ax+13,y:x.readsOutside.length?y-2:y+5,'font-size':15,'font-weight':700},cap(x.role));if(on)a.style.fill='var(--bg)';g.append(a);if(x.readsOutside.length){var b=s('text',{x:ax+13,y:y+14,'font-size':12},'reads text from outside');b.style.fill=on?'var(--bg)':'var(--soft)';g.append(b)}g.onclick=function(){chosen=x.role;chosenKey=null;drawReach()};over.push(g)});
  ends.forEach(function(e){var t=s('text',{x:tx+14,y:e.y+5,'font-size':15,'font-weight':e.k?700:500},e.label);if(e.uses.length){var u=s('tspan',{'font-size':13,'font-weight':400,dx:8},'uses '+e.uses.map(says).join(' and '));u.style.fill='var(--soft)';t.append(u)}over.push(s('circle',{cx:tx,cy:e.y,r:5,fill:e.k?'var(--'+e.k+')':'var(--idle)'}),t)});
  var head=[['Agents, and who may write to whom',ax],['What each one can do',tx+14]].map(function(x){var e=s('text',{x:x[1],y:14,'font-size':13},x[0]);e.style.fill='var(--soft)';return e});
- svg.replaceChildren.apply(svg,parts.concat(over,head))}
+ svg.replaceChildren.apply(svg,parts.concat(over,head));
+ // A label that does not fit goes on over two lines instead of being cut off.
+ svg.querySelectorAll('tspan').forEach(function(u){var t=u.parentNode,b=t.getBBox();if(b.x+b.width<=W)return;u.removeAttribute('dx');u.setAttribute('x',t.getAttribute('x'));u.setAttribute('dy',16);t.setAttribute('y',t.getAttribute('y')-7)})}
 
 // The questions people ask first, answered before the table.
 function short(){var free=[],pays=[],spend=[];room.roles.forEach(function(r){r.can.forEach(function(c){if(c.effect!=='send'&&c.effect!=='pay'||c.off)return;var f=c.on.filter(function(o){return !o.ask}),line=cap(r.role)+': '+c.does+' ('+names(f.length?f:c.on)+(c.askAfter?', at most '+many(c.askAfter,'time','times')+' in '+many(r.hours,'hour','hours'):'')+')';if(c.effect==='pay'){if(f.length)spend.push(line);var a=c.on.filter(function(o){return o.ask});if(a.length)pays.push(cap(r.role)+': '+c.does+' ('+names(a)+')')}else if(f.length)free.push(line)})});

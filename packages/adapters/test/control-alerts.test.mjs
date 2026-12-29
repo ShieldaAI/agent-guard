@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ControlRoom } from '../dist/control-entry.js';
+import { Script } from 'node:vm';
+import { ControlRoom, controlReport } from '../dist/control-entry.js';
 
 const KEY = 'bank_not_a_real_key_1234';
 const HOUR = 3_600_000;
@@ -228,4 +229,11 @@ test('a hook that fails changes nothing, and one may pause the agent', async () 
   await call(support, 'pay');
   assert.equal((await call(support, 'ticket')).status, 'denied');
   assert.throws(() => room({ onAlert: 'x' }), { code: 'INVALID_OPTIONS' });
+});
+
+test('the script of the page is valid JavaScript', () => {
+  const page = controlReport(room().it.snapshot());
+  const scripts = [...page.matchAll(/<script(?![^>]*json)[^>]*>([\s\S]*?)<\/script>/g)].map(found => found[1]);
+  assert.ok(scripts.some(code => code.includes('function drawMap(')));
+  for (const code of scripts) assert.doesNotThrow(() => new Script(code));
 });
