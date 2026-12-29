@@ -16,6 +16,7 @@ export {
   type StandingView,
   type WaitingView,
 } from './control.js';
+export type { RoomAlert } from './alerts.js';
 export type { KeyWay, ReachView } from './reach.js';
 export type { PermissionRule, RoleDefinition, TalkRule, TeamDefinition, ToolEffect, ToolWords } from './team.js';
 export type { Problem } from './problems.js';

@@ -20,6 +20,9 @@
   the values are cut out of results and refused in calls that go outside. The page shows how far
   somebody would get by taking over one agent, and who can really get a credential used although only
   one agent has it.
+- **Control room: alerts.** `onAlert` tells your code when an agent tries what it may not do, keeps
+  looking for a way, is about to send out private data or a key, or when a request from outside reached
+  a decision through other agents. Repeats are held back.
 - **Check: `--format html`** writes one page in plain words: what to fix, and what each agent can do
   without asking, after asking, or not clearly from the files.
 - **Check: shorter text output.** A server the files say nothing about takes one line instead of one

@@ -15,6 +15,7 @@ export interface Problem {
     | 'NO_ONE_ASKED'
     | 'WORDS_DO_NOT_MATCH'
     | 'WANTED_MORE'
+    | 'WANTED_OUT'
     | 'WAITING_LONG'
     | 'TOO_MANY_QUESTIONS'
     | 'QUESTIONS_LOST'
@@ -161,6 +162,14 @@ export function findProblems(room: Omit<RoomSnapshot, 'problems'>, guard: GuardD
         ...about,
         text: `${who} tried to write to ${list(role.talkRefused.map(item => `${title(item.role)} (${times(item.times)})`))} and was stopped. They are not meant to talk.`,
         fix: 'It was stopped, so you need do nothing. If they should talk, add it under talksTo.',
+      });
+    if (role.leaksStopped > 0)
+      found.push({
+        level: 'look',
+        code: 'WANTED_OUT',
+        ...about,
+        text: `${who} tried to send private data or a key out (${times(role.leaksStopped)}) and was stopped.`,
+        fix: 'Nothing left. See the history for how it got there: somebody may have talked it into it.',
       });
     for (const item of role.can)
       if (item.effect !== 'talk' && item.refused > 0 && !item.off && !role.paused)

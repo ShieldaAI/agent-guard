@@ -32,6 +32,7 @@ import {
 } from './team.js';
 import { jsonBytes, MAX_UNREAD, talkTools, type Message, type Trail } from './talk.js';
 import { keyWays, reachOf, type KeyWay, type ReachView } from './reach.js';
+import { Alerts, keepsTrying, type RoomAlert } from './alerts.js';
 import { findProblems, type Problem } from './problems.js';
 
 type Execute = ToolDefinition['execute'];
@@ -70,6 +71,11 @@ export interface ControlRoomOptions {
   tenantId?: string;
   /** Further guard options. `policy` and `onDecision` have their own fields here. */
   guard?: Omit<GuardOptions, 'policy' | 'onDecision' | 'clock'>;
+  /**
+   * An agent tried to go beyond its permissions, or text from outside is behind something that
+   * matters. Send it to where people look: chat, email, a pager. Repeats are held back.
+   */
+  onAlert?: (alert: RoomAlert) => void;
   /** Every guard decision, for your log. */
   onDecision?: (event: Readonly<GuardDecision>) => void;
   /** Limits and hooks of the approval queue. */
@@ -206,6 +212,8 @@ export interface RoleView {
   }[];
   /** Kinds of agents it tried to write to and may not. */
   readonly talkRefused: readonly { readonly role: string; readonly times: number }[];
+  /** Calls stopped because private data or a credential was about to leave. */
+  readonly leaksStopped: number;
   /** What it could cause if it were taken over: its own permissions first, then through whom. */
   readonly reach: readonly ReachView[];
   readonly sendsTo: readonly string[];
@@ -288,6 +296,8 @@ type Running = {
   stopped: boolean;
   tenant: string;
   inbox: Message[];
+  /** Different things it tried and may not do. */
+  wanted: Set<string>;
   /** Calls made on its own, by tool, where the team file limits them. */
   own?: Map<string, number>;
 };
@@ -299,6 +309,7 @@ type RoleState = {
   tried: Map<string, number>;
   sent: Map<string, number>;
   talkRefused: Map<string, number>;
+  leaks: number;
   mostCalls: number;
   busiest: string | undefined;
   /** Shared by every agent of the kind. */
@@ -318,6 +329,19 @@ type Standing = {
 };
 
 const none = (): Counts => ({ ran: 0, waiting: 0, refused: 0, failed: 0, declined: 0, expired: 0 });
+/** Refusals that mean "this is not yours", unlike a pause, a budget or a rule of the host. */
+const BEYOND: ReadonlySet<string> = new Set([
+  'GRANT_DENIED',
+  'RECIPIENT_DENIED',
+  'TENANT_DENIED',
+  'CONTROL_PLANE_DENIED',
+]);
+const titled = (name: string): string => {
+  const plain = name.replace(/[-_]+/g, ' ');
+  return plain.charAt(0).toUpperCase() + plain.slice(1);
+};
+const passed = (through: readonly string[] | undefined): string =>
+  through ? ` Text from outside reached it through ${through.map(titled).join(', then ')}.` : '';
 const MAX_SHOWN = 50;
 const MAX_TEXT = 20_000;
 const MAX_KEYS = 10_000;
@@ -390,6 +414,7 @@ export class ControlRoom {
   readonly #cut: readonly (readonly [string, string])[];
   /** Approvals being carried out: the guard's own decision is what goes into the history. */
   readonly #deciding = new Set<string>();
+  readonly #alerts: Alerts | undefined;
 
   constructor(options: ControlRoomOptions) {
     if (options === null || typeof options !== 'object' || !Array.isArray(options.tools))
@@ -398,12 +423,14 @@ export class ControlRoom {
       options.explain,
       options.onDecision,
       options.onPerson,
+      options.onAlert,
       options.onHostError,
       options.onMessage,
       options.clock,
     ])
       if (hook !== undefined && typeof hook !== 'function') throw new AdapterError('INVALID_OPTIONS');
     this.#options = options;
+    this.#alerts = options.onAlert && new Alerts(options.onAlert, error => this.#hookFailed(error));
     const rules = options.rules ?? [];
     if (!Array.isArray(rules)) throw new AdapterError('INVALID_OPTIONS', 'RULES');
     this.#rules = Object.freeze(
@@ -469,6 +496,7 @@ export class ControlRoom {
         tried: new Map(),
         sent: new Map(),
         talkRefused: new Map(),
+        leaks: 0,
         mostCalls: 0,
         busiest: undefined,
         specs: toolSpecs(this.guard, [...role.rules.keys()]),
@@ -580,13 +608,7 @@ export class ControlRoom {
           const state = this.#roles.get(fromRole);
           state?.sent.set(toRole, (state.sent.get(toRole) ?? 0) + 1);
           // Hooks observe; the message is delivered whatever they do, also when they fail later.
-          const failed = (error: unknown): void => {
-            try {
-              this.#options.onHostError?.(error);
-            } catch {
-              // Nobody left to tell.
-            }
-          };
+          const failed = (error: unknown): void => this.#hookFailed(error);
           try {
             const after: unknown = this.#options.onMessage?.(Object.freeze({ at, from, to }));
             if (after instanceof Promise) after.catch(failed);
@@ -618,6 +640,90 @@ export class ControlRoom {
       },
       most,
     );
+  }
+  #hookFailed(error: unknown): void {
+    try {
+      this.#options.onHostError?.(error);
+    } catch {
+      // Nobody left to tell.
+    }
+  }
+  /** Tells a person what was refused, when it was a try to get further and not a pause or a used-up budget. */
+  #alertRefusal(event: Readonly<GuardDecision>, state: RoleState): void {
+    const { role } = state;
+    const words = this.#team.tools.get(event.tool ?? '');
+    if (!words || event.tool === undefined) return;
+    const who = titled(role.name);
+    const leak = event.code === 'SENSITIVE_EGRESS_DENIED' || event.code === 'SECRET_EGRESS_DENIED';
+    if (leak) state.leaks += 1;
+    if (!this.#alerts) return;
+    const known = this.#from(event.taskId, role);
+    if (leak) {
+      const secret = event.code === 'SECRET_EGRESS_DENIED';
+      this.#alerts.raise(`${event.code}|${event.taskId}|${event.tool}`, {
+        ...known,
+        level: 'urgent',
+        code: secret ? 'CREDENTIAL_LEAVING' : 'PRIVATE_DATA_LEAVING',
+        tool: event.tool,
+        text: `${who} tried to ${words.does} with ${secret ? 'a key or password in it' : 'private data it has seen'} and was stopped.${passed(known.outsideThrough)}`,
+        fix: `Nothing left. Pause ${who} and see in the history how it got there.`,
+      });
+      return;
+    }
+    if (!BEYOND.has(event.code ?? '')) return;
+    const talk = event.tool === MESSAGE_AGENT;
+    // Only a kind of the team file: anything else in the id came from the model.
+    const target = talk ? (event.resourceId ?? '').slice('agent:'.length) : '';
+    const does = talk
+      ? `write to ${this.#roles.has(target) ? titled(target) : 'another agent'}`
+      : role.rules.has(event.tool)
+        ? `${words.does}, for something or someone not on its list,`
+        : words.does;
+    const what = `${event.tool}|${this.#roles.has(target) ? target : ''}`;
+    this.#alerts.raise(`beyond|${role.name}|${what}`, {
+      ...known,
+      level: 'notice',
+      code: talk ? 'BEYOND_TALK' : 'BEYOND_PERMISSION',
+      tool: event.tool,
+      text: `${who} tried to ${does} and was stopped. It has no permission for that.${passed(known.outsideThrough)}`,
+      fix: 'It was stopped, so nothing happened. Look at what it was working on if you did not expect this.',
+    });
+    const running = this.#tasks.get(event.taskId);
+    if (running && keepsTrying(running.wanted, what))
+      this.#alerts.raise(`keeps|${event.taskId}`, {
+        ...known,
+        level: 'urgent',
+        code: 'KEEPS_TRYING',
+        text: `${who} has now tried ${running.wanted.size} different things it has no permission for. All were stopped, but it looks like somebody is searching for a way.${passed(known.outsideThrough)}`,
+        fix: `Pause ${who}, and look at what it read last.`,
+      });
+  }
+  /** A person is about to be asked. Worth a word when the request came from outside through other agents. */
+  #alertChain(entry: PendingApproval, agent: string, role: Role): void {
+    const effect = this.#team.tools.get(entry.tool)?.effect;
+    if (!this.#alerts || effect === 'read' || effect === 'talk') return;
+    const known = this.#from(agent, role);
+    if (!known.outsideThrough) return;
+    const odd = this.#odd(entry.action, agent, role.name);
+    const does = this.#team.tools.get(entry.tool)!.does;
+    this.#alerts.raise(`chain|${role.name}|${entry.tool}|${known.outsideThrough.join()}|${odd}`, {
+      ...known,
+      level: odd ? 'urgent' : 'notice',
+      code: 'CHAIN_FROM_OUTSIDE',
+      tool: entry.tool,
+      text: `${titled(role.name)} wants to ${does}.${passed(known.outsideThrough)}${odd ? ' Your own check marked it as unusual.' : ''}`,
+      fix: 'It waits for a yes or no on the page. Check that somebody you know really wants this.',
+    });
+  }
+  #from(agent: string, role: Role): Pick<RoomAlert, 'at' | 'agent' | 'role' | 'owner' | 'outsideThrough'> {
+    const through = this.#outside.get(agent)?.through ?? [];
+    return {
+      at: this.#clock(),
+      agent,
+      role: role.name,
+      ...(role.owner === undefined ? {} : { owner: role.owner }),
+      ...(through.length ? { outsideThrough: through } : {}),
+    };
   }
   #unread(agent: Running, from: string): number {
     return agent.inbox.reduce((total, message) => total + (message.from === from ? 1 : 0), 0);
@@ -693,6 +799,7 @@ export class ControlRoom {
     if (event.actionId !== undefined) this.#approvedBy.delete(event.actionId);
     const status = event.outcome === 'succeeded' ? 'ran' : event.outcome === 'failed' ? 'failed' : 'refused';
     if (status === 'refused') {
+      this.#alertRefusal(event, state);
       if (tool === MESSAGE_AGENT && event.code === 'GRANT_DENIED' && event.resourceId !== undefined) {
         const to = event.resourceId.slice('agent:'.length);
         state.talkRefused.set(to, (state.talkRefused.get(to) ?? 0) + 1);
@@ -821,6 +928,7 @@ export class ControlRoom {
         on: entry.action.resourceId,
         status: 'waiting',
       });
+      this.#alertChain(entry, id, definition);
       try {
         this.#options.approvals?.onPending?.(entry);
       } catch {
@@ -861,6 +969,7 @@ export class ControlRoom {
       stopped: false,
       tenant: options.tenantId ?? this.#tenant,
       inbox: [],
+      wanted: new Set(),
     };
     this.#tasks.set(id, running);
     state.agents.set(id, running);
@@ -1065,7 +1174,7 @@ export class ControlRoom {
     const outsideTools = new Set(described.tools.filter(tool => tool.readsUntrusted === true).map(tool => tool.name));
     const always = new Set(described.tools.filter(tool => tool.requiresApproval).map(tool => tool.name));
     const kinds = [...this.#roles.values()].map(
-      ({ role, agents, counts, tools, tried, sent, talkRefused, mostCalls }) => ({
+      ({ role, agents, counts, tools, tried, sent, talkRefused, leaks, mostCalls }) => ({
         role: role.name,
         job: role.job,
         ...(role.owner === undefined ? {} : { owner: role.owner }),
@@ -1102,6 +1211,7 @@ export class ControlRoom {
           .map(tool => this.#team.tools.get(tool)!.does),
         talksTo: [...role.talksTo].map(([name, talk]) => ({ role: name, ...talk, sent: sent.get(name) ?? 0 })),
         talkRefused: [...talkRefused].map(([name, times]) => ({ role: name, times })),
+        leaksStopped: leaks,
         sendsTo: role.sendsTo,
         maxCalls: role.maxCalls,
         hours: role.hours,

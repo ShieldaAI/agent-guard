@@ -186,6 +186,40 @@ outside and ends in sending or paying, and the one conversation that closes it w
 `group: 'Finance'` on an agent draws the agents of one part of the company together. It is for the
 page: what separates groups is `talksTo`.
 
+## Get told when an agent tries more
+
+Stopping a call is not enough if nobody hears of it. `onAlert` tells your code, and you send it to where
+people look:
+
+```js
+new ControlRoom({
+  team,
+  tools,
+  onAlert: ({ level, text, fix, owner }) =>
+    fetch(process.env.CHAT_WEBHOOK, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: `${level === 'urgent' ? 'URGENT: ' : ''}${text} ${fix} (${owner ?? 'nobody in charge'})` }),
+    }),
+});
+```
+
+| Code | Level | When |
+| --- | --- | --- |
+| `BEYOND_PERMISSION`, `BEYOND_TALK` | notice | It tried a tool, a thing, a recipient or an agent that is not on its list |
+| `KEEPS_TRYING` | urgent | The same agent has tried three different things it may not do |
+| `PRIVATE_DATA_LEAVING`, `CREDENTIAL_LEAVING` | urgent | Private data or a key was in a call that goes outside |
+| `CHAIN_FROM_OUTSIDE` | notice | A person is asked for a yes, and text from outside got there through other agents. Urgent when your `explain` gives a `warn` |
+| `TOO_MANY` | urgent | More than 30 alerts of one level in an hour: the rest is held back |
+
+The first one comes at once, repeats at 10, 100 and 1,000 times within the hour. Pauses, switches and
+used-up budgets raise none. The text is made of words from the team file, never of what an agent wrote, so
+nobody can put a link into your chat through it. The hook may act too: `room.pause(role, { by: 'alert' })`.
+
+An alert says that something was tried, not that somebody attacked: agents also try things by mistake.
+What an agent may do alone raises none, even when it was talked into it. For questions that wait, use
+`approvals.onPending`; for every single decision, `onDecision`.
+
 ## Agents in Claude Code, Codex, Cursor and other MCP clients
 
 `agentKeys` writes one private file per agent. `agent-guard-connect` is a small MCP server that
