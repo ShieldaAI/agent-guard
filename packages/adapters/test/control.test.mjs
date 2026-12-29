@@ -376,7 +376,8 @@ test('server: a person with `own` answers only for the agents they are in charge
 test('server: an agent reaches its own tools and never the page', async t => {
   const { server, mia, agentKey, folder } = await served(t);
   const key = agentKey('payer');
-  assert.equal(statSync(join(folder, 'payer.key')).mode & 0o777, 0o600);
+  // Windows has no such bits: there the folder decides who may read the file.
+  if (process.platform !== 'win32') assert.equal(statSync(join(folder, 'payer.key')).mode & 0o777, 0o600);
   assert.deepEqual(
     JSON.parse((await ask(server.url, '/agent/tools', { key })).data).tools.map(item => item.name),
     ['pay'],

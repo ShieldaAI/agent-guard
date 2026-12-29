@@ -222,7 +222,8 @@ What an agent may do alone raises none, even when it was talked into it. For eve
 ## Agents in Claude Code, Codex, Cursor and other MCP clients
 
 `agentKeys` writes one private file per agent. `agent-guard-connect` is a small MCP server that
-turns that file into the agent's tools. In a Claude Code subagent:
+turns that file into the agent's tools. On Windows the files get the permissions of the folder they are
+in, so use one that only your account can read. In a Claude Code subagent:
 
 ```yaml
 ---
