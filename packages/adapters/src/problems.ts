@@ -1,5 +1,6 @@
 import type { GuardDescription } from '@shieldaai/agent-guard';
 import type { PermissionView, RoomSnapshot } from './control.js';
+import type { ToolEffect } from './team.js';
 
 /** Something on the page a person should look at, in plain words. */
 export interface Problem {
@@ -7,7 +8,9 @@ export interface Problem {
   readonly level: 'now' | 'look' | 'tidy';
   readonly code:
     | 'OUTSIDE_TEXT_AND_FREE_HAND'
+    | 'OUTSIDE_TEXT_TRAVELS'
     | 'EVERYTHING'
+    | 'CREDENTIAL_NOT_HELD'
     | 'NO_ONE_ASKED'
     | 'WORDS_DO_NOT_MATCH'
     | 'WANTED_MORE'
@@ -50,6 +53,12 @@ export function findProblems(room: Omit<RoomSnapshot, 'problems'>, guard: GuardD
   const leaves = (item: PermissionView): boolean =>
     item.effect === 'send' || item.effect === 'pay' || declared.get(item.tool)?.sendsExternal === true;
 
+  /** Covered by `askAfterOutsideText`: once an agent touched such text, a person is asked. */
+  const askedLater = (tool: string, effect: ToolEffect): boolean =>
+    room.askAfterOutsideText.includes(effect) ||
+    (declared.get(tool)?.sendsExternal === true && room.askAfterOutsideText.includes('send'));
+  const kinds = new Map(room.roles.map(role => [role.role, role]));
+
   for (const tool of room.tools) {
     const real = declared.get(tool.tool);
     if (real?.sendsExternal === true && tool.effect !== 'send' && tool.effect !== 'pay')
@@ -66,7 +75,9 @@ export function findProblems(room: Omit<RoomSnapshot, 'problems'>, guard: GuardD
     const about = { role: role.role };
     const outside = role.can.filter(item => declared.get(item.tool)?.readsUntrusted === true);
     const risky = role.can.filter(item => free(item) && item.because === undefined && item.effect !== 'read');
-    const exposed = risky.filter(item => leaves(item) && declared.get(item.tool)?.untrustedContext == null);
+    const exposed = risky.filter(
+      item => leaves(item) && declared.get(item.tool)?.untrustedContext == null && !askedLater(item.tool, item.effect),
+    );
     if (outside.length > 0 && exposed.length > 0 && guard.untrustedContextDefault === 'allow')
       found.push({
         level: 'now',
@@ -75,6 +86,29 @@ export function findProblems(room: Omit<RoomSnapshot, 'problems'>, guard: GuardD
         text: `${who} reads text written by people outside (${list(outside.map(item => item.does))}) and can ${list(exposed.map(item => item.does))} without asking anyone. A message could trick it into doing that.`,
         fix: `Make it ask first: ask: true on ${list(exposed.map(item => item.tool))}.`,
       });
+    // The same risk one step further: a trusted agent asks for what this one may not do.
+    if (outside.length > 0 && guard.untrustedContextDefault === 'allow')
+      for (const way of role.reach) {
+        if (way.via.length === 0 || way.personOnTheWay) continue;
+        const open = (kinds.get(way.role)?.can ?? []).filter(
+          item =>
+            free(item) &&
+            leaves(item) &&
+            item.because === undefined &&
+            !item.off &&
+            declared.get(item.tool)?.untrustedContext == null &&
+            !askedLater(item.tool, item.effect),
+        );
+        if (open.length === 0) continue;
+        const through = way.via.map(title);
+        found.push({
+          level: 'now',
+          code: 'OUTSIDE_TEXT_TRAVELS',
+          ...about,
+          text: `${who} reads text written by people outside (${list(outside.map(item => item.does))}) and can pass it on to ${through.join(', which can write to ')}. ${title(way.role)} can ${list(open.map(item => item.does))} without asking anyone, so a message from outside could get there.`,
+          fix: `Add askAfterOutsideText: [${[...new Set(open.map(item => (item.effect === 'pay' ? "'pay'" : "'send'")))].join(', ')}] to the team file, so a person is asked whenever such text was involved.`,
+        });
+      }
     for (const item of role.can) {
       if (item.because !== undefined) continue;
       if (item.on.some(place => place.id === '*') && item.effect !== 'read' && item.ask !== 'always')
@@ -92,12 +126,13 @@ export function findProblems(room: Omit<RoomSnapshot, 'problems'>, guard: GuardD
           code: 'NO_ONE_ASKED',
           ...about,
           tool: item.tool,
-          text: `${who} can ${item.does} without asking anyone, and that cannot be taken back.`,
+          text: `${who} can ${item.does} without asking anyone${askedLater(item.tool, item.effect) ? ', unless text from outside was involved,' : ','} and that cannot be taken back.`,
           fix: `Add ask: true, or say why it is fine with because: '…'. askAfter: 2 lets it do the first two alone.`,
         });
     }
-    if (role.tried.length > 0) {
-      const most = [...role.tried].sort((a, b) => b.times - a.times);
+    const tried = role.tried.filter(item => room.tools.find(t => t.tool === item.tool)?.effect !== 'talk');
+    if (tried.length > 0) {
+      const most = [...tried].sort((a, b) => b.times - a.times);
       const rest = most.length - 3;
       const named = most.slice(0, rest === 1 ? 4 : 3).map(item => `${item.does} (${times(item.times)})`);
       found.push({
@@ -110,8 +145,16 @@ export function findProblems(room: Omit<RoomSnapshot, 'problems'>, guard: GuardD
         change: `${role.role}: ${list(most.slice(0, 3).map(item => item.tool))}`,
       });
     }
+    if (role.talkRefused.length > 0)
+      found.push({
+        level: 'look',
+        code: 'WANTED_MORE',
+        ...about,
+        text: `${who} tried to write to ${list(role.talkRefused.map(item => `${title(item.role)} (${times(item.times)})`))} and was stopped. They are not meant to talk.`,
+        fix: 'It was stopped, so you need do nothing. If they should talk, add it under talksTo.',
+      });
     for (const item of role.can)
-      if (item.refused > 0 && !item.off && !role.paused)
+      if (item.effect !== 'talk' && item.refused > 0 && !item.off && !role.paused)
         found.push({
           level: 'look',
           code: 'WANTED_MORE',
@@ -149,6 +192,14 @@ export function findProblems(room: Omit<RoomSnapshot, 'problems'>, guard: GuardD
             fix: `Remove ${item.tool} from ${role.role} if it does not need it.`,
           });
   }
+  const loose = room.credentials.filter(item => !item.held && item.tools.length > 0);
+  if (loose.length > 0 && loose.length < room.credentials.length)
+    found.push({
+      level: 'look',
+      code: 'CREDENTIAL_NOT_HELD',
+      text: `Agent Guard does not hold ${list(loose.map(item => item.says))}. It cannot tell whether other tools can use ${loose.length === 1 ? 'it' : 'them'} too.`,
+      fix: 'Give the value to the control room under credentials, and have the tool take it from there.',
+    });
   const old = room.waitingLong;
   if (old > 0)
     found.push({

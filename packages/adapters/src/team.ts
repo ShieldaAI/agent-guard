@@ -1,8 +1,12 @@
 import { AdapterError } from './errors.js';
 
-/** What a tool does to the world, in the five words the control page uses. */
-export type ToolEffect = 'read' | 'change' | 'run' | 'send' | 'pay';
+/** What a tool does to the world, in the words the control page uses. `talk` is the room's own: writing to another agent. */
+export type ToolEffect = 'read' | 'change' | 'run' | 'send' | 'pay' | 'talk';
 const EFFECTS: readonly ToolEffect[] = ['read', 'change', 'run', 'send', 'pay'];
+
+/** The two tools the room adds when the team file lets agents write to each other. */
+export const MESSAGE_AGENT = 'message_agent';
+export const READ_MESSAGES = 'read_messages';
 
 /** How to talk about one tool to a person. Nothing here grants anything. */
 export interface ToolWords {
@@ -13,6 +17,15 @@ export interface ToolWords {
   names?: Readonly<Record<string, string>>;
   /** Every call needs its own yes: a person cannot say "and the next few like it". Default: only when `effect` is `pay`. */
   everyTime?: boolean;
+  /** Credentials it needs, by their name under `team.credentials`. It gets these and no others. */
+  uses?: readonly string[];
+}
+/** One agent writing to another. A plain string says what about. */
+export interface TalkRule {
+  /** What they talk about, in a few words: `refunds and charges`. */
+  about: string;
+  /** true: a person reads each message before it is delivered. Default false. */
+  ask?: boolean;
 }
 /** One permission. A plain array of resource IDs means the agent may do it on its own. */
 export interface PermissionRule {
@@ -35,6 +48,11 @@ export interface RoleDefinition {
   /** Who answers for it. */
   owner?: string;
   can: Readonly<Record<string, readonly string[] | PermissionRule>>;
+  /**
+   * Which other kinds of agents it may write to, and what about. One way: for an answer, the
+   * other one has to list this one too. Default nobody.
+   */
+  talksTo?: Readonly<Record<string, string | TalkRule>>;
   /** Exact recipients its tools may send to. Default none. */
   sendsTo?: readonly string[];
   /** Most calls one agent may make. */
@@ -51,6 +69,14 @@ export interface TeamDefinition {
   name: string;
   tools: Readonly<Record<string, ToolWords>>;
   agents: Readonly<Record<string, RoleDefinition>>;
+  /** Keys and passwords the tools use, in words: `{ stripe: 'the Stripe key' }`. Never the value itself. */
+  credentials?: Readonly<Record<string, string>>;
+  /**
+   * What an agent has to ask about when text from outside may be behind it: `['send', 'pay']`. That
+   * is every agent that has a tool marked `readsUntrusted`, and every agent that read a message
+   * from one, however many agents passed it on. On top of the permissions; default nothing.
+   */
+  askAfterOutsideText?: readonly Exclude<ToolEffect, 'read' | 'talk'>[];
 }
 
 /** @internal */
@@ -67,6 +93,7 @@ export interface Role {
   readonly job: string;
   readonly owner: string | undefined;
   readonly rules: ReadonlyMap<string, Rule>;
+  readonly talksTo: ReadonlyMap<string, Readonly<{ about: string; ask: boolean }>>;
   readonly sendsTo: readonly string[];
   readonly maxCalls: number;
   readonly hours: number;
@@ -78,6 +105,8 @@ export interface Team {
   readonly name: string;
   readonly tools: ReadonlyMap<string, Readonly<ToolWords>>;
   readonly roles: ReadonlyMap<string, Role>;
+  readonly credentials: ReadonlyMap<string, string>;
+  readonly askAfterOutsideText: ReadonlySet<ToolEffect>;
 }
 
 function fail(where: string): never {
@@ -107,14 +136,25 @@ function whole(value: unknown, where: string, min: number): number {
 /** @internal Checks a team file and copies it, so a later edit of the object changes nothing. */
 export function readTeam(input: TeamDefinition): Team {
   const team = record(input, 'definition');
-  only(team, ['name', 'tools', 'agents'], 'definition');
+  only(team, ['name', 'tools', 'agents', 'credentials', 'askAfterOutsideText'], 'definition');
+  const credentials = new Map<string, string>();
+  for (const [name, says] of Object.entries(
+    team.credentials === undefined ? {} : record(team.credentials, 'credentials'),
+  ))
+    credentials.set(text(name, 'credentials', 100), text(says, `credentials.${name}`));
+  const askAfter = team.askAfterOutsideText === undefined ? [] : texts(team.askAfterOutsideText, 'askAfterOutsideText');
+  if (askAfter.some(effect => effect === 'read' || !EFFECTS.includes(effect as ToolEffect)))
+    fail('askAfterOutsideText');
   const tools = new Map<string, Readonly<ToolWords>>();
   for (const [name, value] of Object.entries(record(team.tools, 'tools'))) {
     const at = `tools.${name}`;
     const words = record(value, at);
-    only(words, ['does', 'effect', 'names', 'everyTime'], at);
+    only(words, ['does', 'effect', 'names', 'everyTime', 'uses'], at);
     if (!EFFECTS.includes(words.effect as ToolEffect)) fail(`${at}.effect`);
     if (words.everyTime !== undefined && typeof words.everyTime !== 'boolean') fail(`${at}.everyTime`);
+    const uses = words.uses === undefined ? [] : texts(words.uses, `${at}.uses`);
+    for (const credential of uses)
+      if (!credentials.has(credential)) fail(`${at}.uses: describe ${credential} under credentials`);
     const names: Record<string, string> = Object.create(null) as Record<string, string>;
     for (const [id, label] of Object.entries(words.names === undefined ? {} : record(words.names, `${at}.names`)))
       names[id] = text(label, `${at}.names.${id}`);
@@ -125,16 +165,32 @@ export function readTeam(input: TeamDefinition): Team {
         effect: words.effect as ToolEffect,
         names: Object.freeze(names),
         everyTime: words.everyTime ?? words.effect === 'pay',
+        uses,
       }),
     );
   }
   const roles = new Map<string, Role>();
-  for (const [name, value] of Object.entries(record(team.agents, 'agents'))) {
+  const kinds = record(team.agents, 'agents');
+  const heard = new Set<string>();
+  for (const [name, value] of Object.entries(kinds)) {
     const at = `agents.${name}`;
     const role = record(value, at);
-    only(role, ['job', 'owner', 'can', 'sendsTo', 'maxCalls', 'hours', 'maxConcurrent', 'maxCost'], at);
+    only(role, ['job', 'owner', 'can', 'talksTo', 'sendsTo', 'maxCalls', 'hours', 'maxConcurrent', 'maxCost'], at);
     text(name, at, 100);
     const rules = new Map<string, Rule>();
+    const talksTo = new Map<string, Readonly<{ about: string; ask: boolean }>>();
+    for (const [other, given] of Object.entries(
+      role.talksTo === undefined ? {} : record(role.talksTo, `${at}.talksTo`),
+    )) {
+      const here = `${at}.talksTo.${other}`;
+      if (other === name || !Object.hasOwn(kinds, other)) fail(`${here}: no other agent of that name`);
+      const rule = typeof given === 'string' ? { about: given } : record(given, here);
+      only(rule as Record<string, unknown>, ['about', 'ask'], here);
+      const { about, ask } = rule as Record<string, unknown>;
+      if (ask !== undefined && typeof ask !== 'boolean') fail(`${here}.ask`);
+      talksTo.set(other, Object.freeze({ about: text(about, `${here}.about`), ask: ask === true }));
+      heard.add(other);
+    }
     for (const [tool, given] of Object.entries(record(role.can, `${at}.can`))) {
       const here = `${at}.can.${tool}`;
       if (!tools.has(tool)) fail(`${here}: describe this tool under tools`);
@@ -169,6 +225,7 @@ export function readTeam(input: TeamDefinition): Team {
         job: text(role.job, `${at}.job`, 300),
         owner: role.owner === undefined ? undefined : text(role.owner, `${at}.owner`),
         rules,
+        talksTo,
         sendsTo: role.sendsTo === undefined ? Object.freeze([]) : texts(role.sendsTo, `${at}.sendsTo`),
         maxCalls: whole(role.maxCalls, `${at}.maxCalls`, 1),
         hours: role.hours,
@@ -178,7 +235,63 @@ export function readTeam(input: TeamDefinition): Team {
     );
   }
   if (roles.size === 0) fail('agents');
-  return Object.freeze({ name: text(team.name, 'name'), tools, roles });
+  // Conversations are permissions like any other: one resource per kind of agent.
+  if (heard.size > 0) {
+    for (const name of [MESSAGE_AGENT, READ_MESSAGES])
+      if (tools.has(name)) fail(`tools.${name}: with talksTo, the room has its own tool of that name`);
+    const names = (prefix: string, label: (kind: string) => string): Readonly<Record<string, string>> =>
+      Object.freeze(Object.fromEntries([...heard].map(kind => [`${prefix}:${kind}`, label(kind)])));
+    tools.set(
+      MESSAGE_AGENT,
+      Object.freeze({
+        does: 'write to another agent',
+        effect: 'talk' as const,
+        names: names('agent', kind => kind),
+        // Where a person reads the messages, they read every one.
+        everyTime: true,
+        uses: [],
+      }),
+    );
+    tools.set(
+      READ_MESSAGES,
+      Object.freeze({
+        does: 'read messages from other agents',
+        effect: 'read' as const,
+        names: names('inbox', () => 'its own inbox'),
+        everyTime: false,
+        uses: [],
+      }),
+    );
+    for (const role of roles.values()) {
+      const add = (tool: string, on: readonly string[], ask: readonly string[]): void => {
+        (role.rules as Map<string, Rule>).set(
+          tool,
+          Object.freeze({
+            tool,
+            on: Object.freeze([...on]),
+            ask: new Set(ask),
+            askAfter: undefined,
+            because: undefined,
+          }),
+        );
+      };
+      const others = [...role.talksTo];
+      if (others.length > 0)
+        add(
+          MESSAGE_AGENT,
+          others.map(([kind]) => `agent:${kind}`),
+          others.filter(([, rule]) => rule.ask).map(([kind]) => `agent:${kind}`),
+        );
+      if (heard.has(role.name)) add(READ_MESSAGES, [`inbox:${role.name}`], []);
+    }
+  }
+  return Object.freeze({
+    name: text(team.name, 'name'),
+    tools,
+    roles,
+    credentials,
+    askAfterOutsideText: new Set(askAfter as ToolEffect[]),
+  });
 }
 
 /** @internal True when the rule makes a person say yes to this resource. */

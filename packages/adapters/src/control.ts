@@ -20,15 +20,42 @@ import { AdapterError } from './errors.js';
 import type { DispatchOutcome } from './outcomes.js';
 import { combinePolicies } from './policies.js';
 import { registerApprovedTools, taskBudget, toolSpecs, type ToolSpec } from './tools.js';
-import { asksFor, readTeam, type Role, type Team, type TeamDefinition, type ToolEffect } from './team.js';
+import {
+  asksFor,
+  MESSAGE_AGENT,
+  READ_MESSAGES,
+  readTeam,
+  type Role,
+  type Team,
+  type TeamDefinition,
+  type ToolEffect,
+} from './team.js';
+import { jsonBytes, MAX_UNREAD, talkTools, type Message, type Trail } from './talk.js';
+import { reachOf, type ReachView } from './reach.js';
 import { findProblems, type Problem } from './problems.js';
 
+type Execute = ToolDefinition['execute'];
+/** A tool for the room: a guard tool whose `execute` also gets the credentials it `uses`, and no others. */
+export interface RoomTool extends Omit<ToolDefinition, 'execute'> {
+  execute(
+    args: Json,
+    context: Parameters<Execute>[1] & { readonly credentials: Readonly<Record<string, string>> },
+  ): ReturnType<Execute>;
+}
 /** Options for `new ControlRoom()`. */
 export interface ControlRoomOptions {
   /** Who may do what. Enforced and shown from this one definition. */
   team: TeamDefinition;
   /** The tools, as for `registerTool()`. Each one needs words under `team.tools`. */
-  tools: readonly ToolDefinition[];
+  tools: readonly RoomTool[];
+  /**
+   * The values behind `team.credentials`, from your own secret store. A tool gets the ones it
+   * `uses` as `context.credentials`. An agent never does: a value is cut out of every result, and
+   * a call that would send one out is refused.
+   */
+  credentials?: Readonly<Record<string, string>>;
+  /** A message is in another agent's inbox. Give that agent a turn, so it can read it. */
+  onMessage?: (event: { readonly at: number; readonly from: string; readonly to: string }) => void;
   /**
    * Your own rules in code, on top of the team file; the most restrictive answer wins. `says` is
    * the rule in one sentence: the page shows it, because a rule nobody can see looks like a fault.
@@ -114,6 +141,10 @@ export interface WaitingView {
   readonly afterOutsideText: boolean;
   /** What it did to get that text, in the words of the team file. */
   readonly outsideText?: string;
+  /** The agents that passed that text on, first to last. Absent when it read the text itself. */
+  readonly outsideThrough?: readonly string[];
+  /** It would not have had to ask, had it not touched text from outside. */
+  readonly askedBecauseOfIt?: true;
   /** How often a person already said yes to the same thing. */
   readonly before: number;
   readonly canRepeat: boolean;
@@ -140,6 +171,8 @@ export interface PermissionView {
   readonly because?: string;
   /** Calls one agent may make on its own before a person is asked for each. */
   readonly askAfter?: number;
+  /** Names of the credentials the tool works with. */
+  readonly uses: readonly string[];
   readonly off: boolean;
   /** Calls that ran without anyone being asked. */
   readonly ran: number;
@@ -159,6 +192,21 @@ export interface RoleView {
   readonly can: readonly PermissionView[];
   /** Calls it made to tools it has no permission for. */
   readonly tried: readonly { readonly tool: string; readonly does: string; readonly times: number }[];
+  /** What it does to read text written by people outside, in the words of the team file. */
+  readonly readsOutside: readonly string[];
+  /** The kinds of agents it may write to. */
+  readonly talksTo: readonly {
+    readonly role: string;
+    readonly about: string;
+    /** A person reads each message first. */
+    readonly ask: boolean;
+    /** Messages delivered. */
+    readonly sent: number;
+  }[];
+  /** Kinds of agents it tried to write to and may not. */
+  readonly talkRefused: readonly { readonly role: string; readonly times: number }[];
+  /** What it could cause if it were taken over: its own permissions first, then through whom. */
+  readonly reach: readonly ReachView[];
   readonly sendsTo: readonly string[];
   readonly maxCalls: number;
   readonly hours: number;
@@ -192,6 +240,17 @@ export interface RoomSnapshot {
     /** No agent has it. */
     readonly unused: boolean;
   }[];
+  readonly credentials: readonly {
+    readonly name: string;
+    readonly says: string;
+    /** The room holds it and hands it to the tools. Otherwise a tool got it elsewhere. */
+    readonly held: boolean;
+    readonly tools: readonly string[];
+    /** Kinds of agents that have one of these tools. */
+    readonly roles: readonly string[];
+  }[];
+  /** What an agent asks about once it has touched text from outside. */
+  readonly askAfterOutsideText: readonly ToolEffect[];
   readonly events: readonly RoomEvent[];
   /** The rules your code added, in your words. */
   readonly rules: readonly string[];
@@ -224,6 +283,8 @@ type Running = {
   deadline: number;
   busy: number;
   stopped: boolean;
+  tenant: string;
+  inbox: Message[];
   /** Calls made on its own, by tool, where the team file limits them. */
   own?: Map<string, number>;
 };
@@ -233,6 +294,8 @@ type RoleState = {
   counts: Counts;
   tools: Map<string, { ran: number; asked: number; refused: number }>;
   tried: Map<string, number>;
+  sent: Map<string, number>;
+  talkRefused: Map<string, number>;
   mostCalls: number;
   busiest: string | undefined;
   /** Shared by every agent of the kind. */
@@ -313,14 +376,29 @@ export class ControlRoom {
   readonly #yes = new Map<string, number>();
   readonly #approvedBy = new Map<string, { by: string; standing: boolean }>();
   /** Agents that read text from outside, and what they did to get it. */
-  readonly #outside = new Map<string, string | undefined>();
+  readonly #outside = new Map<string, Trail>();
+  /** Marked text an agent is about to be handed, until the guard has decided about it. */
+  readonly #handed = new Map<string, Trail>();
+  /** Kinds of agents with a tool that reads text from outside, and what it does. */
+  readonly #readers = new Map<string, string>();
+  #messageSeq = 0;
+  readonly #credentials: ReadonlyMap<string, string>;
+  /** What to look for in results: without the newline of a key file, and the longest first. */
+  readonly #cut: readonly (readonly [string, string])[];
   /** Approvals being carried out: the guard's own decision is what goes into the history. */
   readonly #deciding = new Set<string>();
 
   constructor(options: ControlRoomOptions) {
     if (options === null || typeof options !== 'object' || !Array.isArray(options.tools))
       throw new AdapterError('INVALID_OPTIONS');
-    for (const hook of [options.explain, options.onDecision, options.onPerson, options.onHostError, options.clock])
+    for (const hook of [
+      options.explain,
+      options.onDecision,
+      options.onPerson,
+      options.onHostError,
+      options.onMessage,
+      options.clock,
+    ])
       if (hook !== undefined && typeof hook !== 'function') throw new AdapterError('INVALID_OPTIONS');
     this.#options = options;
     const rules = options.rules ?? [];
@@ -333,18 +411,24 @@ export class ControlRoom {
       }),
     );
     this.#team = readTeam(options.team);
+    this.#credentials = this.#secretsFrom(options.credentials);
+    this.#cut = [...this.#credentials]
+      .map(([name, value]) => [name, value.trim()] as const)
+      .sort((a, b) => b[1].length - a[1].length);
     this.#tenant = options.tenantId ?? 'default';
     this.#clock = options.clock ?? Date.now;
     this.#keep = options.keepEvents === undefined ? 500 : count(options.keepEvents, 10, 100_000, 'KEEP_EVENTS');
     const known = new Set(options.tools.map(tool => tool.name));
     for (const name of this.#team.tools.keys())
-      if (!known.has(name)) throw new AdapterError('INVALID_OPTIONS', `team.tools.${name}: no such tool`);
+      if (!known.has(name) && name !== MESSAGE_AGENT && name !== READ_MESSAGES)
+        throw new AdapterError('INVALID_OPTIONS', `team.tools.${name}: no such tool`);
     for (const name of known)
       if (!this.#team.tools.has(name))
         throw new AdapterError('INVALID_OPTIONS', `team.tools.${name}: say in words what this tool does`);
     // The team file is asked twice: a rule of yours may take a while, and a pause during it must count.
     this.guard = new AgentGuard({
       ...options.guard,
+      secretValues: [...(options.guard?.secretValues ?? []), ...this.#cut.map(([, value]) => value)],
       clock: this.#clock,
       policy: rules.length ? combinePolicies(this.#rule, ...rules.map(rule => rule.policy), this.#rule) : this.#rule,
       onDecision: event => {
@@ -352,7 +436,11 @@ export class ControlRoom {
         options.onDecision?.(event);
       },
     });
-    registerApprovedTools(this.guard, options.tools);
+    registerApprovedTools(
+      this.guard,
+      options.tools.map(tool => this.#withCredentials(tool)),
+    );
+    if (this.#team.tools.has(MESSAGE_AGENT)) registerApprovedTools(this.guard, this.#talk());
     const { onPending: _, ...queueOptions } = options.approvals ?? {};
     this.#queue = new ApprovalQueue({
       // `onPending` is called by the room itself, once it knows whose call it is.
@@ -364,6 +452,11 @@ export class ControlRoom {
         options.approvals?.onSettled?.(entry, outcome);
       },
     });
+    const outsideTools = this.guard.describe().tools.filter(tool => tool.readsUntrusted === true);
+    for (const role of this.#team.roles.values())
+      for (const { name } of outsideTools)
+        if (role.rules.has(name) && !this.#readers.has(role.name))
+          this.#readers.set(role.name, this.#team.tools.get(name)!.does);
     for (const role of this.#team.roles.values())
       this.#roles.set(role.name, {
         role,
@@ -371,10 +464,160 @@ export class ControlRoom {
         counts: none(),
         tools: new Map(),
         tried: new Map(),
+        sent: new Map(),
+        talkRefused: new Map(),
         mostCalls: 0,
         busiest: undefined,
         specs: toolSpecs(this.guard, [...role.rules.keys()]),
       });
+  }
+
+  #secretsFrom(given: unknown): ReadonlyMap<string, string> {
+    if (given === undefined) return new Map();
+    if (given === null || typeof given !== 'object') throw new AdapterError('INVALID_OPTIONS', 'CREDENTIALS');
+    const found = new Map<string, string>();
+    for (const [name, value] of Object.entries(given)) {
+      // The message names the entry, never its value. Short values would match ordinary text.
+      if (!this.#team.credentials.has(name) || typeof value !== 'string' || value.trim().length < 8)
+        throw new AdapterError('INVALID_OPTIONS', `CREDENTIALS.${name}`);
+      found.set(name, value);
+    }
+    return found;
+  }
+  /** Hands a tool the credentials it declares, and takes them out of what the agent gets back. */
+  #withCredentials(tool: RoomTool): ToolDefinition {
+    if (this.#credentials.size === 0 && this.#team.credentials.size === 0) return tool as ToolDefinition;
+    const credentials: Record<string, string> = Object.create(null) as Record<string, string>;
+    for (const name of this.#team.tools.get(tool.name)?.uses ?? []) {
+      const value = this.#credentials.get(name);
+      if (value !== undefined) credentials[name] = value;
+    }
+    Object.freeze(credentials);
+    return {
+      ...tool,
+      execute: async (args, context) => {
+        const result = await tool.execute(args, Object.freeze({ ...context, credentials }));
+        return this.#credentials.size === 0 ? result : { ...result, value: this.#clean(result.value) };
+      },
+    };
+  }
+  #clean(value: Json): Json {
+    if (typeof value === 'string') {
+      let text = value;
+      for (const [name, secret] of this.#cut) text = text.replaceAll(secret, () => `[${name} removed]`);
+      return text;
+    }
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(item => this.#clean(item));
+    // Not plain JSON: the guard refuses it as it is.
+    const kind: unknown = Object.getPrototypeOf(value);
+    if (kind !== Object.prototype && kind !== null) return value;
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [this.#clean(key) as string, this.#clean(item)]),
+    );
+  }
+
+  #talk(): readonly ToolDefinition[] {
+    // A result over the guard's limit would end the reader's task, so a batch stays well below it.
+    const most = Math.min(262_144, Math.floor((this.#options.guard?.limits?.maxJsonBytes ?? 1_048_576) / 4));
+    return talkTools(
+      {
+        find: (to, sender) => {
+          // One agent by its id, or the only one of its kind that works for the same tenant. An id of
+          // another tenant is as unknown as one that does not exist.
+          const mine = this.#team.roles.get(this.#agents.get(sender.id) ?? '');
+          const named = this.#agents.get(to);
+          const direct = this.#tasks.get(to);
+          const byId = named !== undefined && direct && !direct.stopped && direct.tenant === sender.tenantId;
+          const role = byId ? named : to;
+          const state = this.#roles.get(role);
+          if (!state) return undefined;
+          if (!mine?.talksTo.has(role)) return { role, tenantId: sender.tenantId };
+          const now = this.#clock();
+          const there = (byId ? [[to, direct] as const] : [...state.agents]).filter(
+            ([, agent]) => agent.tenant === sender.tenantId && agent.deadline > now,
+          );
+          const [id, agent] = there[0] ?? [];
+          if (there.length !== 1 || id === undefined || !agent || this.#unread(agent, sender.id) >= MAX_UNREAD)
+            return undefined;
+          return { role, id, tenantId: sender.tenantId };
+        },
+        deliver: (from, to, text) => {
+          const sender = this.#tasks.get(from);
+          const receiver = this.#tasks.get(to);
+          const fromRole = this.#agents.get(from);
+          const toRole = this.#agents.get(to);
+          if (!sender || !receiver || receiver.stopped || fromRole === undefined || toRole === undefined)
+            throw new Error('That agent is not at work');
+          if (this.#unread(receiver, from) >= MAX_UNREAD) throw new Error('It has not read your last messages yet');
+          // What the sender has read by now goes with the message: the receiver is as exposed as it is.
+          const marks = this.guard.snapshot(sender.task);
+          const reads = this.#readers.get(fromRole);
+          const trail = this.#outside.get(from) ?? (reads === undefined ? undefined : { does: reads, through: [] });
+          const through = trail?.through ?? [];
+          const at = this.#clock();
+          receiver.inbox.push(
+            Object.freeze({
+              seq: ++this.#messageSeq,
+              from,
+              fromRole,
+              at,
+              text,
+              ...(marks.untrusted || reads !== undefined
+                ? {
+                    outside: Object.freeze({
+                      ...(trail?.does === undefined ? {} : { does: trail.does }),
+                      through: Object.freeze(through.includes(fromRole) ? through : [...through, fromRole]),
+                    }),
+                  }
+                : {}),
+              sensitive: marks.sensitive,
+            }),
+          );
+          const state = this.#roles.get(fromRole);
+          state?.sent.set(toRole, (state.sent.get(toRole) ?? 0) + 1);
+          // Hooks observe; the message is delivered whatever they do, also when they fail later.
+          const failed = (error: unknown): void => {
+            try {
+              this.#options.onHostError?.(error);
+            } catch {
+              // Nobody left to tell.
+            }
+          };
+          try {
+            const after: unknown = this.#options.onMessage?.(Object.freeze({ at, from, to }));
+            if (after instanceof Promise) after.catch(failed);
+          } catch (error) {
+            failed(error);
+          }
+        },
+        next: id => {
+          const batch: Message[] = [];
+          let size = 0;
+          for (const message of this.#tasks.get(id)?.inbox ?? []) {
+            size += jsonBytes(message.text) + jsonBytes(message.from) + 200;
+            if (batch.length > 0 && size > most) break;
+            batch.push(message);
+          }
+          const first = batch.find(message => message.outside)?.outside;
+          if (first) this.#handed.set(id, first);
+          else this.#handed.delete(id);
+          return { role: this.#agents.get(id) ?? '', messages: batch };
+        },
+        left: id => this.#tasks.get(id)?.inbox.length ?? 0,
+        take: (id, seq) => {
+          const running = this.#tasks.get(id);
+          if (!running) return [];
+          const taken = running.inbox.filter(message => message.seq <= seq);
+          running.inbox = running.inbox.filter(message => message.seq > seq);
+          return taken;
+        },
+      },
+      most,
+    );
+  }
+  #unread(agent: Running, from: string): number {
+    return agent.inbox.reduce((total, message) => total + (message.from === from ? 1 : 0), 0);
   }
 
   /** The rule is asked twice about one call, which counts once. */
@@ -387,6 +630,12 @@ export class ControlRoom {
     if (!role || !rule) return 'deny';
     if (this.#allPaused || this.#paused.has(role.name) || this.#off.has(action.tool)) return 'deny';
     if (asksFor(rule, action.resourceId)) return 'require_approval';
+    // A kind that can read such text counts from its first call: otherwise the order of its calls would decide.
+    if (
+      (task.untrusted || this.#readers.has(role.name)) &&
+      this.#asksAfterOutside(action.tool, action.external === true)
+    )
+      return 'require_approval';
     if (rule.askAfter === undefined) return 'allow';
     // Counted here, before the call runs, so calls made at the same time cannot all be the last one.
     const known = this.#counted.get(action);
@@ -401,6 +650,11 @@ export class ControlRoom {
     return answer;
   };
 
+  #asksAfterOutside(tool: string, external: boolean): boolean {
+    const effect = this.#team.tools.get(tool)?.effect;
+    const asks = this.#team.askAfterOutsideText;
+    return (effect !== undefined && asks.has(effect)) || (external && asks.has('send'));
+  }
   #push(event: RoomEvent): void {
     this.#events.push(Object.freeze(event));
     // Trimmed in blocks, so a busy room does not shift the whole list on every call.
@@ -419,8 +673,14 @@ export class ControlRoom {
     const role = this.#agents.get(event.taskId);
     const state = role === undefined ? undefined : this.#roles.get(role);
     if (!role || !state) return;
+    const words = this.#team.tools.get(event.tool ?? '');
     if (event.untrusted && !this.#outside.has(event.taskId))
-      this.#outside.set(event.taskId, this.#team.tools.get(event.tool ?? '')?.does);
+      this.#outside.set(
+        event.taskId,
+        event.tool === READ_MESSAGES
+          ? (this.#handed.get(event.taskId) ?? { through: [] })
+          : { ...(words === undefined ? {} : { does: words.does }), through: [] },
+      );
     if (event.outcome === 'allowed') return;
     // Absent when the model named a tool that does not exist.
     const tool = event.tool ?? '';
@@ -430,6 +690,10 @@ export class ControlRoom {
     if (event.actionId !== undefined) this.#approvedBy.delete(event.actionId);
     const status = event.outcome === 'succeeded' ? 'ran' : event.outcome === 'failed' ? 'failed' : 'refused';
     if (status === 'refused') {
+      if (tool === MESSAGE_AGENT && event.code === 'GRANT_DENIED' && event.resourceId !== undefined) {
+        const to = event.resourceId.slice('agent:'.length);
+        state.talkRefused.set(to, (state.talkRefused.get(to) ?? 0) + 1);
+      }
       if (known && state.role.rules.has(tool)) {
         // Only what the team file itself refused: a pause or a used-up budget says nothing about the list.
         if (event.code === 'GRANT_DENIED' || event.code === 'RECIPIENT_DENIED') this.#tally(state, tool, 'refused');
@@ -586,7 +850,15 @@ export class ControlRoom {
         this.#forget(id, running);
       },
     });
-    running = { task, handle, deadline: this.#clock() + definition.hours * 3_600_000, busy: 0, stopped: false };
+    running = {
+      task,
+      handle,
+      deadline: this.#clock() + definition.hours * 3_600_000,
+      busy: 0,
+      stopped: false,
+      tenant: options.tenantId ?? this.#tenant,
+      inbox: [],
+    };
     this.#tasks.set(id, running);
     state.agents.set(id, running);
     return handle;
@@ -598,6 +870,7 @@ export class ControlRoom {
     this.#tasks.delete(id);
     this.#agents.delete(id);
     this.#outside.delete(id);
+    this.#handed.delete(id);
   }
   /** What your code says about a call. A thrown error counts as a warning when nobody is looking. */
   #explained(action: Readonly<Action>, id: string, role: string): Explanation | undefined {
@@ -736,6 +1009,7 @@ export class ControlRoom {
     if (!owner || !words) return undefined;
     const { action } = entry;
     const from = this.#outside.get(owner.agent);
+    const rule = this.#team.roles.get(owner.role)?.rules.get(entry.tool);
     const size = withArguments ? JSON.stringify(action.args).length : 0;
     let sentence: string | undefined;
     let show: Record<string, string> | undefined;
@@ -770,7 +1044,11 @@ export class ControlRoom {
       ...(withArguments ? { args: size > MAX_TEXT ? cut(JSON.stringify(action.args)) : action.args } : {}),
       since: entry.queuedAt,
       afterOutsideText: this.#outside.has(owner.agent),
-      ...(from === undefined ? {} : { outsideText: from }),
+      ...(from?.does === undefined ? {} : { outsideText: from.does }),
+      ...(from?.through.length ? { outsideThrough: from.through } : {}),
+      ...(rule && !asksFor(rule, action.resourceId) && this.#asksAfterOutside(entry.tool, action.external === true)
+        ? { askedBecauseOfIt: true as const }
+        : {}),
       before: this.#yes.get(this.#key(owner.agent, action)) ?? 0,
       canRepeat: words.everyTime !== true,
     });
@@ -780,14 +1058,11 @@ export class ControlRoom {
     const now = this.#clock();
     const pending = this.#queue.pending();
     const held = new Set<string>();
-    const always = new Set(
-      this.guard
-        .describe()
-        .tools.filter(tool => tool.requiresApproval)
-        .map(tool => tool.name),
-    );
-    const roles: RoleView[] = [...this.#roles.values()].map(({ role, agents, counts, tools, tried, mostCalls }) =>
-      Object.freeze({
+    const described = this.guard.describe();
+    const outsideTools = new Set(described.tools.filter(tool => tool.readsUntrusted === true).map(tool => tool.name));
+    const always = new Set(described.tools.filter(tool => tool.requiresApproval).map(tool => tool.name));
+    const kinds = [...this.#roles.values()].map(
+      ({ role, agents, counts, tools, tried, sent, talkRefused, mostCalls }) => ({
         role: role.name,
         job: role.job,
         ...(role.owner === undefined ? {} : { owner: role.owner }),
@@ -812,16 +1087,29 @@ export class ControlRoom {
             ask: asking === 0 ? 'never' : asking === on.length ? 'always' : 'some',
             ...(rule.because === undefined ? {} : { because: rule.because }),
             ...(rule.askAfter === undefined ? {} : { askAfter: rule.askAfter }),
+            uses: words.uses ?? [],
             off: this.#off.has(rule.tool),
             ...(tools.get(rule.tool) ?? { ran: 0, asked: 0, refused: 0 }),
           } satisfies PermissionView);
         }),
         tried: [...tried].map(([tool, times]) => ({ tool, does: this.#team.tools.get(tool)!.does, times })),
+        readsOutside: [...role.rules.keys()]
+          .filter(tool => outsideTools.has(tool))
+          .map(tool => this.#team.tools.get(tool)!.does),
+        talksTo: [...role.talksTo].map(([name, talk]) => ({ role: name, ...talk, sent: sent.get(name) ?? 0 })),
+        talkRefused: [...talkRefused].map(([name, times]) => ({ role: name, times })),
         sendsTo: role.sendsTo,
         maxCalls: role.maxCalls,
         hours: role.hours,
         mostCalls,
         counts: { ...counts },
+      }),
+    );
+    const byName = new Map(kinds.map(kind => [kind.role, kind]));
+    const roles: RoleView[] = kinds.map(kind =>
+      Object.freeze({
+        ...kind,
+        reach: reachOf(kind, byName, this.#team.askAfterOutsideText, kind.readsOutside.length > 0),
       }),
     );
     this.#standing = this.#standing.filter(item => item.left > 0 && item.until > now);
@@ -852,9 +1140,20 @@ export class ControlRoom {
         off: this.#off.has(tool),
         unused: !held.has(tool),
       })),
+      credentials: [...this.#team.credentials].map(([name, says]) => {
+        const tools = [...this.#team.tools].filter(([, words]) => words.uses?.includes(name)).map(([tool]) => tool);
+        return {
+          name,
+          says,
+          held: this.#credentials.has(name),
+          tools,
+          roles: kinds.filter(kind => kind.can.some(item => tools.includes(item.tool))).map(kind => kind.role),
+        };
+      }),
+      askAfterOutsideText: [...this.#team.askAfterOutsideText],
       events: this.#events.slice(-this.#keep),
       rules: this.#rules,
     };
-    return Object.freeze({ ...base, problems: findProblems(base, this.guard.describe()) });
+    return Object.freeze({ ...base, problems: findProblems(base, described) });
   }
 }

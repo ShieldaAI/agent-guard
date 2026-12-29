@@ -57,6 +57,8 @@ export const team = {
 | `can` | A list of resource IDs: the agent does it on its own. `{ on, ask: true }`: a person says yes each time. `ask` can also list only some of the resources |
 | `askAfter` | How many calls one agent may make on its own under this permission. After that it asks. A list limits what one call may do, this limits how often |
 | `because` | Why something risky is fine. The page shows it and stops flagging it |
+| `talksTo` | Which other agents it may write to, and what about. See below |
+| `uses` | On a tool: the credentials it needs, by their name under `credentials` |
 | `sendsTo`, `maxCalls`, `hours` | Exact recipients, most calls and most time for one agent |
 
 Anything not in the file is refused. A misspelt field is an error, not an open door.
@@ -98,6 +100,84 @@ resource it is, and an agent of another tenant is refused.
 Rules that do not fit a list go in `rules: [{ says: 'Nothing on Sundays.', policy }]`. The page shows
 `says`. The strictest answer wins.
 
+## Agents that work together
+
+Separate permissions stop an agent from using another one's tools. They do not stop it from asking
+the other one to. It is the same as in a network: closing a port does not help when a trusted service
+passes the request on. So the team file also says who may talk to whom, and text from outside keeps
+its mark on the way.
+
+```js
+export const team = {
+  name: 'Software company',
+  credentials: { stripe: 'the Stripe key', mail: 'the mail key' },
+  askAfterOutsideText: ['send', 'pay'],
+  tools: {
+    ticket_read: { does: 'read a ticket', effect: 'read' },
+    refund: { does: 'refund a charge', effect: 'pay', uses: ['stripe'] },
+    email: { does: 'email a customer', effect: 'send', uses: ['mail'] },
+  },
+  agents: {
+    support: {
+      job: 'Reads tickets.',
+      can: { ticket_read: ['ticket:481'] },
+      talksTo: { billing: 'double charges' },
+      maxCalls: 30,
+      hours: 8,
+    },
+    billing: {
+      job: 'Refunds charges.',
+      can: { refund: ['charge:481'] },
+      talksTo: { mailer: { about: 'what to tell the customer', ask: true } },
+      maxCalls: 30,
+      hours: 8,
+    },
+    mailer: {
+      job: 'Writes to customers.',
+      can: { email: ['customer:ana@example.com'] },
+      sendsTo: ['ana@example.com'],
+      maxCalls: 20,
+      hours: 8,
+    },
+  },
+};
+```
+
+**Who may talk to whom.** Agents with `talksTo` get the tool `message_agent`, the ones they may write
+to get `read_messages`. Both go through the guard like every other tool. It is one way: Billing can
+answer Support only if Billing lists it too. With `ask: true` a person reads each message before it is
+delivered. Agents of different tenants never reach each other. Address
+an agent by kind when there is one of that kind, otherwise by id. At most 20 unread messages per sender
+wait in an inbox. `onMessage` tells your code that an
+agent has something to read, so you can give it a turn.
+
+**Marks travel with the message.** An agent that has a tool marked `readsUntrusted` can be fed text by
+anyone, so everything it writes is marked, from its first message. Billing takes the mark over when it
+reads the message, and so does whoever Billing writes to next. With `askAfterOutsideText: ['send',
+'pay']`, an agent with the mark has to ask a person before it sends or spends, even where it may
+normally do that alone. The card says how the text got there.
+
+Private data is marked the same way: an agent that made a call marked `sensitive`, or was told about it
+by one that did, cannot send anything out. Both marks stay until the agent is stopped, so start a fresh
+one per job.
+
+**Credentials stay with the tools.** Pass the values to the room, not to your tools:
+
+```js
+new ControlRoom({
+  team,
+  tools, // execute: (args, { credentials }) => refund(args.id, credentials.stripe)
+  credentials: { stripe: process.env.STRIPE_KEY, mail: process.env.MAIL_KEY },
+});
+```
+
+Each tool gets the ones it `uses` and no others. An agent never gets one: a value that shows up in a
+result is cut out, and a call that would send one outside is refused. Both look for the exact value. An
+encoded or split one is not recognised.
+
+**If one agent were taken over.** The page draws who may write to whom and what each one can do. Pick
+an agent to see what somebody could cause through it: without a person, only after a yes, or not at all.
+
 ## Agents in Claude Code, Codex, Cursor and other MCP clients
 
 `agentKeys` writes one private file per agent. `agent-guard-connect` is a small MCP server that
@@ -133,7 +213,7 @@ that need a shell a separate machine account or container.
    as the text of a saved draft. `warn` puts your own red flag on the card, `advice` says what to do
    about it. With either, Yes has to be pressed twice.
 2. **Worth knowing.** Known patterns, each with what to do:
-   - reads outside text and can send or pay without asking;
+   - reads outside text and can send or pay without asking, itself or through an agent it writes to;
    - may do something to everything;
    - was refused something, or failed halfway;
    - is close to its limit;
@@ -141,10 +221,11 @@ that need a shell a separate machine account or container.
    - keeps people busy with the same question.
 
    These are fixed rules, not a judgement. An empty list is not proof that all is well.
-3. **Who may do what.** First three short answers: who can spend money alone, who after a yes, and
+3. **If one agent were taken over.** Shown when agents talk to each other or use credentials.
+4. **Who may do what.** First three short answers: who can spend money alone, who after a yes, and
    what is sent without anyone being asked. Then one row per kind of agent: what it does on its own, what it asks about, what it
    tried and was refused.
-4. **What happened.** As a list in sentences, and as a picture you can play back.
+5. **What happened.** As a list in sentences, and as a picture you can play back.
 
 Pause one kind of agent or everyone, or switch one tool off. New calls are refused at once, also those
 that were already waiting. A call that is already running finishes.
@@ -175,5 +256,13 @@ waiting calls would send. Agent, tool and resource names stay in it.
   card says who can say yes to it.
 - `own` also lets a person pause everyone, because stopping is always safe. Starting everyone again
   and switching tools off takes `decide`.
+- Marks follow messages, not files. When one agent writes to a repository or a database and another
+  reads it, mark the reading tool `readsUntrusted`, or set `untrusted: true` in its `resolve`.
+- A program that runs the agents and copies one's report into the next one's instructions is a
+  conversation the guard does not see. Let the agents use `message_agent`, and give each a fixed task.
+- A tool that marks single calls with `untrusted: true` in `resolve` sets the mark when it is called.
+  The page cannot know that beforehand: use `readsUntrusted` where you can.
+- An allowed agent can still be talked into what it may do alone. The page lists that as "Could happen
+  without a person". Keep the list short.
 - The guard sees only calls that go through it. Tools the agent has elsewhere are not on the page;
   [Agent Guard Check](../packages/check/README.md) reads your agent configuration to find those.
