@@ -39,7 +39,13 @@ function example(item) {
       '',
     );
   if (item.config) lines.push('`.agc.yaml`:', '', '```yaml', item.config.trimEnd(), '```', '');
-  for (const [path, text] of Object.entries(item.files ?? {})) {
+  const files = item.base
+    ? [
+        ...Object.entries(item.base).map(([path, text]) => [path, text, ' before']),
+        ...Object.entries(item.files).map(([path, text]) => [path, text, ' after']),
+      ]
+    : Object.entries(item.files ?? {});
+  for (const [path, text, when = ''] of files) {
     if (path === 'CODEOWNERS') continue;
     // Show invisible characters as escapes, so the catalog itself carries none.
     const visible = text.replace(
@@ -56,7 +62,7 @@ function example(item) {
         : path.endsWith('.toml')
           ? 'toml'
           : '';
-    lines.push(`\`${path}\`:`, '', `\`\`\`${fence}`, shown.join('\n').trimEnd(), '```', '');
+    lines.push(`\`${path}\`${when}:`, '', `\`\`\`${fence}`, shown.join('\n').trimEnd(), '```', '');
   }
   return lines.join('\n').trimEnd();
 }

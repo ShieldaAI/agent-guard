@@ -109,11 +109,13 @@ function scanSource(options: ScanOptions, source: FileSource): ScanResult {
     options.baseline ?? new Set(),
   );
   const shipped = project.agents.filter(isShipped);
+  const onChange = (finding: Finding) => CHANGE_RULES.has(finding.ruleId);
   return {
     root: options.root,
     agents: project.agents,
-    findings: kept.sort(bySeverity),
-    suppressed,
+    findings: kept.filter(finding => !onChange(finding)).sort(bySeverity),
+    suppressed: suppressed.filter(item => !onChange(item.finding)),
+    changeOnly: { kept: kept.filter(onChange), suppressed: suppressed.filter(item => onChange(item.finding)) },
     errors,
     stats: { filesRead: project.filesRead, filesSkipped: source.skipped },
     modes: {
@@ -197,6 +199,24 @@ const rank = (finding: Finding) => SEVERITY_ORDER.indexOf(finding.severity);
 /** Rules about whether the owner's approval is enforced: reported on changes that widen authority. */
 const OWNER_GATE_RULES: ReadonlySet<string> = new Set(['AGC-GOV-004']);
 
+/** Rules about what a change did, not about a state: a full scan does not report them. */
+const CHANGE_RULES: ReadonlySet<string> = new Set(['AGC-PERM-008']);
+
+/**
+ * Findings of `CHANGE_RULES` the change made true for an agent the base already had. An ignore entry
+ * in `.agc.yaml` accepts one; an inline comment never does (`NO_INLINE_RULES`).
+ */
+function madeTrue(base: ScanResult, head: ScanResult): Finding[] {
+  const known = new Set(base.agents.map(agent => agent.id));
+  const before = new Set([
+    ...(base.changeOnly?.kept ?? []).map(finding => finding.fingerprint),
+    ...(base.changeOnly?.suppressed ?? []).map(item => item.finding.fingerprint),
+  ]);
+  return (head.changeOnly?.kept ?? []).filter(
+    finding => known.has(finding.agentId ?? '') && !before.has(finding.fingerprint),
+  );
+}
+
 /**
  * What a change did to agent authority. Only growth is reported as widened. A finding counts as
  * added when it is new, when its severity rose (the same configuration made more dangerous), or when
@@ -261,6 +281,7 @@ export function diffScans(base: ScanResult, head: ScanResult): ScanDiff {
   return {
     added: [
       ...lockEditedAlone(base, head),
+      ...madeTrue(base, head),
       ...head.findings.filter(finding =>
         OWNER_GATE_RULES.has(finding.ruleId)
           ? // Whether owners must approve is a branch setting: it is the change that widens an agent

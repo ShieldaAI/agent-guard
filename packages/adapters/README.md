@@ -21,6 +21,7 @@ function as an argument, so this package never pins a framework version.
 | Any MCP client (Claude Code, Claude Desktop, Cursor, VS Code): serve guarded tools over MCP | `registerMcpServerTools`, `mcpServerTools` |
 | Zod, Valibot, ArkType (Standard Schema) | `standardSchemaParser` |
 | OpenTelemetry, JSON log shippers | `openTelemetryDecisionHook`, `jsonLinesDecisionLogger`, `DecisionStats` |
+| A team of agents, with a page for the people responsible (preview) | `ControlRoom`, `startControlServer` from `@shieldaai/agent-guard-adapters/control`, `webhook`, `agent-guard-room`, `agent-guard-connect` ([guide](https://github.com/ShieldaAI/agent-guard/blob/main/docs/control-room.md), [hosting and notifications](https://github.com/ShieldaAI/agent-guard/blob/main/docs/host-the-control-room.md)) |
 | Python agents, MCP gateways, anything outside this process (preview) | `agent-guard-decide`, `DecisionService` from `@shieldaai/agent-guard-adapters/decide` |
 
 To put the tools of an existing MCP *server* behind the guard (the other direction), use
@@ -260,8 +261,8 @@ the guard can decide while the caller runs the tool. `agent-guard-decide` serves
 from a JSON configuration, and `DecisionService` does it in process:
 
 ```sh
-export AGENT_GUARD_ADMIN_TOKEN="$(npx -y -p @shieldaai/agent-guard-adapters@1.10.0 agent-guard-decide --new-token)"
-npx -y -p @shieldaai/agent-guard-adapters@1.10.0 agent-guard-decide --config decide.json
+export AGENT_GUARD_ADMIN_TOKEN="$(npx -y -p @shieldaai/agent-guard-adapters@1.11.0 agent-guard-decide --new-token)"
+npx -y -p @shieldaai/agent-guard-adapters@1.11.0 agent-guard-decide --config decide.json
 ```
 
 ```js

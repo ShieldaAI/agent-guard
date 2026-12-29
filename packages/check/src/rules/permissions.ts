@@ -1,5 +1,6 @@
 import { ASI, DESTRUCTIVE_COMMAND, DESTRUCTIVE_TOOL, agentServers, allowRules, rule, serverKey } from './common.js';
 import type { Rule } from './common.js';
+import { authority, primaryGrant } from '../authority.js';
 import { bashScope, HARMLESS_TOOLS, isOutsideProject } from '../claude.js';
 import { commands, unwrap } from '../shell.js';
 import { lineAt } from '../text.js';
@@ -337,6 +338,54 @@ export const PERMISSIONS_RULES: readonly Rule[] = [
             severity: 'low',
             fix: 'Remove permissionMode unless this subagent is meant to edit unattended.',
           });
+      }
+    },
+  ),
+  rule(
+    {
+      id: 'AGC-PERM-008',
+      title: 'Change gives an existing agent a shell that reaches the web',
+      severity: 'high',
+      confidence: 'high',
+      owasp: [ASI.tools, ASI.code],
+      help: 'Reported only with --base, when a change gives an agent that was already there the ability to run code while it can read outside content and send data out. Text the agent reads can then tell it what to run and where to send the result. A prompt before each command does not remove that, so the change needs a look even when every use still asks. A full scan and a new agent do not report it; the capability table still shows both. To accept it, merge over the finding, or first merge an ignore entry with a reason and the agent’s path in .agc.yaml (the gate is read from the base commit).',
+    },
+    (project, report) => {
+      // A subagent with no tools, mode or servers of its own is the session's agent again and is not
+      // listed, so a change that deletes its `tools` line would otherwise hide what it gained.
+      const listed = new Set(project.agents.map(agent => agent.id));
+      const inheriting = project.subagents
+        .filter(sub => !listed.has(`subagent:${sub.path}`))
+        .flatMap(sub => {
+          const session = project.agents.find(
+            agent => agent.kind === 'claude-code' && projectDir(agent.location.file) === sub.projectDir,
+          );
+          return session
+            ? [
+                {
+                  ...session,
+                  id: `subagent:${sub.path}`,
+                  kind: 'subagent' as const,
+                  name: `Subagent ${sub.name}`,
+                  location: sub.location,
+                  grants: session.grants.filter(grant => !sub.disallowedTools.includes(grant.tool ?? '')),
+                },
+              ]
+            : [];
+        });
+      for (const agent of [...project.agents, ...inheriting]) {
+        const a = authority(agent);
+        if (![a.exec, a.untrustedInput, a.egress].every(state => state.value === 'yes')) continue;
+        const shell = primaryGrant(a.exec)!;
+        report({
+          message: `This change lets ${agent.name} run code (${shell.via}) while it reads untrusted input (${primaryGrant(a.untrustedInput)!.via}) and can send data out (${primaryGrant(a.egress)!.via}).`,
+          // A subagent's own file, even when it inherits the session's shell: that is where to change it.
+          location: agent.kind === 'subagent' ? agent.location : shell.location,
+          subject: 'shell-and-web',
+          agent,
+          anchor: 'agent',
+          fix: 'Give it only the commands it needs, for example a tool that runs the tests, or have someone review why it needs a whole shell.',
+        });
       }
     },
   ),

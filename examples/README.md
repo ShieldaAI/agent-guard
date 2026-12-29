@@ -12,6 +12,7 @@ run a file with `node examples/<file>`.
 | [`tool-permissions.mjs`](tool-permissions.mjs) | The three denials you meet first, each before any handler runs: a resource outside the grant, a call without approval, and a replayed approval. The approved call in between is allowed. Explained in the [tool-permissions walkthrough](../docs/guides/tool-permissions.md). | One `DENIED` or `ALLOWED` line per case |
 | [`agent-loop.mjs`](agent-loop.mjs) | How a model's tool calls go through the guard: one dispatcher function, a denial returned to the model as a tool result, and an action that waits for a reviewer. | One line per tool call |
 | [`restart.mjs`](restart.mjs) | What the durable executor keeps across a restart (budgets, spend) and what must be reviewed again (an action that had not run). | Before-and-after lines |
+| [`control-room/`](control-room) | A control room to host: a room file with two scripted agents, and a Dockerfile. Start it with `agent-guard-room`, see [Host the control room](../docs/host-the-control-room.md). | The page address; the page stays open until you stop it |
 
 ## With a model provider
 

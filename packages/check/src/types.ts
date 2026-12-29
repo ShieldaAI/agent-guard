@@ -196,6 +196,11 @@ export interface ScanResult {
    * that changed while its source did not: what runs is the lock, and only the source was judged.
    */
   readonly compiledLocks?: readonly { readonly lock: string; readonly lockHash: string; readonly sourceHash: string }[];
+  /**
+   * What `CHANGE_RULES` found: normal in a full scan, so left out of `findings`. `diffScans` reports
+   * one when a change is what made it true.
+   */
+  readonly changeOnly?: { readonly kept: readonly Finding[]; readonly suppressed: readonly Suppressed[] };
   /** Entries of `.agc-reviews.yaml` that could be read; empty when there is none. */
   readonly reviews?: readonly ReviewSummary[];
 }

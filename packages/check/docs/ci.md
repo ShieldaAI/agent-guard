@@ -15,6 +15,10 @@ rose counts as new, and so does a new finding that the same change silences with
 `agc-ignore` comment. The exit code depends on new findings only, so existing debt does not
 block unrelated changes.
 
+A change that gives an agent already in the repository a shell, while it can read outside content
+and send data out, is a high finding (AGC-PERM-008) and fails by default, even when every use still
+asks. A new agent with the same tools is shown in the report but does not fail for that alone.
+
 The change under review does not set its own gate: `.agc.yaml`, and a `--baseline` file inside
 the repository, are read from the base commit. An edit to either takes effect once it is merged,
 and the scanner notes on stderr that the file differs.
@@ -42,7 +46,7 @@ jobs:
 
 On pull requests the action compares with the base commit by itself, writes the Markdown
 report to the job summary, optionally uploads SARIF to code scanning and keeps one pull-request
-comment up to date. It runs an exact package version (input `version`, default `1.10.0`),
+comment up to date. It runs an exact package version (input `version`, default `1.11.0`),
 from a folder outside the checkout and with the public npm registry, so a `node_modules` or
 `.npmrc` committed in the pull request cannot replace the scanner.
 Inputs: `path`, `fail-on`, `base`, `baseline`, `agent-guard-files`, `sarif`, `comment`,
@@ -97,8 +101,8 @@ agent-guard-check:
   variables:
     GIT_DEPTH: 0 # --base reads the merge base with git
   script:
-    - npx -y @shieldaai/agent-guard-check@1.10.0 --format gitlab --output gl-code-quality-report.json --fail-on none
-    - if [ -n "$CI_MERGE_REQUEST_DIFF_BASE_SHA" ]; then npx -y @shieldaai/agent-guard-check@1.10.0 --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"; fi
+    - npx -y @shieldaai/agent-guard-check@1.11.0 --format gitlab --output gl-code-quality-report.json --fail-on none
+    - if [ -n "$CI_MERGE_REQUEST_DIFF_BASE_SHA" ]; then npx -y @shieldaai/agent-guard-check@1.11.0 --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"; fi
   artifacts:
     when: always
     reports:
@@ -205,7 +209,7 @@ plugin when you check repositories you did not write.
   "mcpServers": {
     "agent-guard-check": {
       "command": "npx",
-      "args": ["-y", "-p", "@shieldaai/agent-guard-check@1.10.0", "agent-guard-check-mcp", "."]
+      "args": ["-y", "-p", "@shieldaai/agent-guard-check@1.11.0", "agent-guard-check-mcp", "."]
     }
   }
 }

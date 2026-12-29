@@ -9,7 +9,7 @@ request it reports only what the change made worse. It reads files only: it neve
 code, never starts an MCP server and makes no network calls unless you ask for them.
 
 ```sh
-npx @shieldaai/agent-guard-check@1.10.0
+npx @shieldaai/agent-guard-check@1.11.0
 ```
 
 Node.js 22 or later. No account, no API key, no telemetry. Two runtime dependencies (`yaml`,
@@ -18,10 +18,10 @@ Node.js 22 or later. No account, no API key, no telemetry. Two runtime dependenc
 ## What a pull request looks like
 
 A pull request replaces one read-only GitHub tool with the whole GitHub server and adds `WebFetch`.
-`npx @shieldaai/agent-guard-check@1.10.0 --base main` prints:
+`npx @shieldaai/agent-guard-check@1.11.0 --base main` prints:
 
 ```text
-agent-guard-check 1.10.0: 1 agent(s), 1 critical, 2 medium, 1 low
+agent-guard-check 1.11.0: 1 agent(s), 1 critical, 2 medium, 1 low
 Evidence: repository files
 
 This change adds 3 finding(s): 1 critical, 2 medium.
@@ -86,11 +86,11 @@ Add `--include-user` on your own machine to include `~/.claude`, `~/.claude.json
 
 ## What it flags
 
-59 rules in 16 groups. The ones that come up most:
+60 rules in 16 groups. The ones that come up most:
 
 | Group | Rules | Examples |
 | --- | --- | --- |
-| Permissions (PERM) | 7 | `defaultMode: bypassPermissions`, `Bash(*)`, a whole MCP server allowed, `enableAllProjectMcpServers` |
+| Permissions (PERM) | 8 | `defaultMode: bypassPermissions`, `Bash(*)`, a whole MCP server allowed, `enableAllProjectMcpServers` |
 | Lethal trifecta (TRI) | 2 | private data, untrusted input and a way out, all without approval |
 | Supply chain (SUP) | 6 | an MCP server run by `npx` with no version, `curl … \| sh` in a hook, remote MCP over plain HTTP |
 | Secrets (SEC), identity (IDN) | 4 | a token in a config file, an agent on a personal access token |
@@ -105,8 +105,8 @@ when you configure them. Every rule, with an example that fires and one that doe
 ## Fixing
 
 ```sh
-npx @shieldaai/agent-guard-check@1.10.0 --fix-dry-run   # print the diff
-npx @shieldaai/agent-guard-check@1.10.0 --fix           # write it
+npx @shieldaai/agent-guard-check@1.11.0 --fix-dry-run   # print the diff
+npx @shieldaai/agent-guard-check@1.11.0 --fix           # write it
 ```
 
 Fixes only ever remove authority: a broad allow entry moves to `ask`, `bypassPermissions` becomes
@@ -126,6 +126,7 @@ version needs a version you reviewed; a code owner needs a name).
 | Any MCP client | `agent-guard-check-mcp`, a read-only MCP server; `io.github.ShieldaAI/agent-guard-check` in the MCP Registry ([details](docs/ci.md#other-agents-plugin-mcp-server-and-skill)) |
 | Every Claude Code session | `--hook` as a SessionStart hook ([details](docs/what-it-reads.md#on-every-claude-code-session---hook)) |
 | Many repositories | `--repos <dir>`: one table for every checkout in a folder ([details](docs/ci.md#many-repositories)) |
+| Someone who does not read configuration | `--format html --output agents.html`: one page in plain words, what to fix and what each agent can do |
 | Backstage | `--format backstage`: one catalog entity per agent, with what it can do ([details](docs/ci.md#backstage-catalog)) |
 
 ## How it compares

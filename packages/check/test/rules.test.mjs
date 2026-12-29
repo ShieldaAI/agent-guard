@@ -331,6 +331,32 @@ test('AGC-SEC-001: literal credentials, never placeholders', () => {
   assert.equal(findingsFor(input, 'AGC-SEC-001').length, 1);
 });
 
+test('AGC-SEC-001: a path to a credential is not the credential', () => {
+  const hits = value =>
+    findingsFor(scanFiles({ '.mcp.json': mcp({ s: { ...pinned, env: { TOKENS: value } } }) }), 'AGC-SEC-001').length;
+  for (const value of [
+    '/Users/me/code_3rd_party/bakery-agents/.tokens',
+    '/run/secrets/api_token_v2',
+    './config/tokens-2026.json',
+    '../shared1/tokens.json',
+    '~/.config/app2/token',
+    'C:\\Users\\me2\\tokens.json',
+    'file:///etc/app2/token.json',
+  ])
+    assert.equal(hits(value), 0, value);
+  // Look-alikes that stay flagged: base64 that starts with or contains a slash, a key inside a path,
+  // a known token format anywhere.
+  for (const value of [
+    '/9f8e7d6c5b4a39281706f5e4d3c2b1a0',
+    'wJalrXUtnFEMI/K7MDENG/bPxRfiCYzz1',
+    '/kP3x/Qm9vYmFy/ZGVhZGJlZWY1',
+    '/home/me/9f8e7d6c5b4a39281706f5e4d3c2b1a0',
+    '/data/9f8e7d6c-5b4a39281706f5e4d3c2b1a0==',
+    `/home/me/${FAKE_GITHUB_TOKEN}`,
+  ])
+    assert.equal(hits(value), 1, value);
+});
+
 test('AGC-SEC-002: secrets as arguments', () => {
   assert.equal(
     findingsFor(

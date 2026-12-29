@@ -19,6 +19,8 @@ example. The [glossary](glossary.md) defines the terms.
 | [Package guide](package-guide.md) | Which package to install for what. |
 | [Connect your model or framework](guides/integrations.md) | Anthropic, OpenAI, Gemini, Bedrock, Vercel AI SDK, OpenAI Agents SDK, LangChain, and guarded tools for MCP clients such as Claude Code. |
 | [Runtime comparison](runtime-comparison.md) | The guard and the decision server beside AgentCore Policy, Permit, Cerbos, OPA, MCP gateways and guardrails, from their own docs. |
+| [Control room](control-room.md) | Preview: one team file, and a page where people see who may do what, what is waiting and what looks wrong. |
+| [Host the control room and get notified](host-the-control-room.md) | Preview: the page at an address of your own, and notifications to Slack, Discord, Teams or another service. |
 | [Decision API](decide-api.md) | Preview: the guard decides, your Python agent or MCP gateway runs the tool. HTTP routes, configuration, limits. |
 | [Delegation](guides/delegation.md) | Hand part of a task to a sub-agent. |
 | [Audit log](guides/audit-log.md) | Record every decision. |
@@ -47,7 +49,7 @@ example. The [glossary](glossary.md) defines the terms.
 | [Error codes](errors.md) | Every code, whether a retry is safe, the usual cause. |
 | [Scenarios](scenarios.md) | The thirteen hostile and ordinary test cases. |
 | [Inventory formats](agent-cartography-contract.md) | Host manifest and snapshot fields. |
-| [Release notes](releases/1.10.0.md) and [changelog](../CHANGELOG.md) | What changed. |
+| [Release notes](releases/1.11.0.md) and [changelog](../CHANGELOG.md) | What changed. |
 
 ## Evaluate a deployment
 

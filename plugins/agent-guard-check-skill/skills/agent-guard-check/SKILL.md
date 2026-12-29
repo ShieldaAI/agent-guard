@@ -25,7 +25,7 @@ runs. The parentheses keep the shell in the repository afterwards:
 
 ```sh
 repo="$(git rev-parse --show-toplevel)"
-(cd "$(mktemp -d)" && npx --yes @shieldaai/agent-guard-check@1.10.0 "$repo")
+(cd "$(mktemp -d)" && npx --yes @shieldaai/agent-guard-check@1.11.0 "$repo")
 ```
 
 This lists every agent and every finding. Add `--base HEAD` after `"$repo"` to report only what

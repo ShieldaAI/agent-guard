@@ -31,8 +31,9 @@ export const CLOCK_RULES: ReadonlySet<string> = new Set(['AGC-REV-001']);
 /**
  * Rules an inline `agc-ignore` comment cannot silence: the lapsed date, and the unreadable record
  * that would otherwise hide it (break the entry, then ignore the break). Fix the entry instead.
+ * AGC-PERM-008 is only ever about the change under review, which must not be able to excuse itself.
  */
-export const NO_INLINE_RULES: ReadonlySet<string> = new Set(['AGC-REV-001', 'AGC-REV-007']);
+export const NO_INLINE_RULES: ReadonlySet<string> = new Set(['AGC-REV-001', 'AGC-REV-007', 'AGC-PERM-008']);
 
 export interface ReviewRecord {
   /** What the entry names: an agent ID, an agent name, or the file that defines agents. */

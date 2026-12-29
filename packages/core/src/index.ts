@@ -4,7 +4,12 @@ import { Buffer } from 'node:buffer';
 import { canonicalJson, digestJson, immutableJson, type JsonObject } from './json.js';
 import { diffFrozenDefinitions } from './tool-diff.js';
 import { GuardError, safeErrorDetail } from './types.js';
-import { assertActionAuthority, type AuthorityPhase, type AuthorityView } from './authorization.js';
+import {
+  assertActionAuthority,
+  type AuthorityPhase,
+  type AuthorityView,
+  containsLiteralSecret,
+} from './authorization.js';
 import { PolicyAdmission } from './policy-admission.js';
 import type {
   Action,
@@ -577,8 +582,10 @@ export class AgentGuard {
    * CALL_BUDGET_EXCEEDED or COST_BUDGET_EXCEEDED; or a POLICY_ code from the policy.
    */
   async prepare(task: TaskHandle, request: { tool: string; args: Json }): Promise<PreparedAction> {
+    // Filled in once the tool has resolved the call, so a later refusal can name the resource.
+    const seen: { resourceId?: string } = {};
     try {
-      const prepared = await this.#prepare(task, request);
+      const prepared = await this.#prepare(task, request, seen);
       this.#decision('prepare', 'allowed', this.#tasks.get(task), {
         tool: prepared.action.tool,
         actionId: prepared.id,
@@ -597,12 +604,22 @@ export class AgentGuard {
       } catch {
         tool = undefined;
       }
-      this.#decision('prepare', 'denied', this.#tasks.get(task), { ...(tool === undefined ? {} : { tool }) }, error);
+      this.#decision(
+        'prepare',
+        'denied',
+        this.#tasks.get(task),
+        { ...(tool === undefined ? {} : { tool }), ...seen },
+        error,
+      );
       throw error;
     }
   }
 
-  async #prepare(task: TaskHandle, request: { tool: string; args: Json }): Promise<PreparedAction> {
+  async #prepare(
+    task: TaskHandle,
+    request: { tool: string; args: Json },
+    seen: { resourceId?: string },
+  ): Promise<PreparedAction> {
     const state = this.#task(task);
     this.#live(state);
     if (this.#policy) this.#policyAdmission.assertCapacity(state.family.id);
@@ -631,6 +648,7 @@ export class AgentGuard {
     const resolve = tool.resolve;
     try {
       resolved = this.#resolved(synchronousResult(resolve(args, state.identity)));
+      seen.resourceId = resolved.resourceId;
       // sendsExternal: false is a promise about every call; an external resolution breaks it.
       if (tool.sendsExternal === false && resolved.external) fail('INVALID_INPUT');
     } catch (error) {
@@ -913,7 +931,10 @@ export class AgentGuard {
         principalId: task.identity.principalId,
         ...(detail.tool === undefined ? {} : { tool: detail.tool }),
         ...(detail.actionId === undefined ? {} : { actionId: detail.actionId }),
-        ...(detail.resourceId === undefined ? {} : { resourceId: detail.resourceId }),
+        // An ID built from arguments can carry a secret, and this event goes to logs.
+        ...(detail.resourceId === undefined || containsLiteralSecret(detail.resourceId, this.#secrets)
+          ? {}
+          : { resourceId: detail.resourceId }),
         ...(approverId === undefined ? {} : { approverId }),
         ...(code === undefined ? {} : { code }),
       });

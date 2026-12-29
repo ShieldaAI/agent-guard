@@ -71,7 +71,7 @@ is the same on every run. Keep both in a real log.
 Run `node audit-log.mjs`:
 
 ```text
-{"operation":"prepare","outcome":"denied","taskId":"triage-42","untrusted":false,"tenantId":"acme","principalId":"agent-1","tool":"ticket.close","code":"GRANT_DENIED"}
+{"operation":"prepare","outcome":"denied","taskId":"triage-42","untrusted":false,"tenantId":"acme","principalId":"agent-1","tool":"ticket.close","resourceId":"ticket-9","code":"GRANT_DENIED"}
 {"operation":"prepare","outcome":"allowed","taskId":"triage-42","untrusted":false,"tenantId":"acme","principalId":"agent-1","tool":"ticket.close","resourceId":"ticket-7"}
 {"operation":"approve","outcome":"allowed","taskId":"triage-42","untrusted":false,"tenantId":"acme","principalId":"agent-1","tool":"ticket.close","resourceId":"ticket-7","approverId":"reviewer-3"}
 {"operation":"execute","outcome":"succeeded","taskId":"triage-42","untrusted":false,"tenantId":"acme","principalId":"agent-1","tool":"ticket.close","resourceId":"ticket-7"}
@@ -87,7 +87,7 @@ Run `node audit-log.mjs`:
 | `untrusted` | Whether the task family had read outside content at that moment |
 | `tool` | The tool name, when the tool is registered |
 | `actionId` | The prepared action's ID. Absent when `prepare` was denied. |
-| `resourceId` | The resource `resolve` named. Absent when `prepare` was denied. |
+| `resourceId` | The resource `resolve` named, on refusals too. Absent when the call was refused before `resolve` ran or because it failed. A task with no grant at all for the tool is refused that early. |
 | `approverId` | The reviewer, on a successful `approve` |
 | `code` | The error code, when the outcome is `denied` or `failed` |
 

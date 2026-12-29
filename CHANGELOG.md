@@ -1,5 +1,48 @@
 # Changelog
 
+## 1.11.0 — 2026-12-29
+
+- **Control room (preview): a page for the people behind the agents.** One team file says in plain
+  words which kind of agent may do what, and what a person must approve. The guard enforces it and the
+  page is drawn from it: what is waiting, what looks wrong and what to do about it, who may do what,
+  and what happened, as a picture to play back. People can say yes once or to the next few, say no,
+  pause one kind of agent or all, and switch a tool off. `controlReport()` writes the same page as
+  one file to send. `askAfter` limits how often an agent may do something before it has to ask, and
+  payments need a yes of their own each time. A person can answer for everyone, only for the agents
+  they are in charge of, or just look. New: `@shieldaai/agent-guard-adapters/control`
+  ([guide](docs/control-room.md)).
+- **`agent-guard-connect`**: an MCP server that gives one Claude Code, Codex or Cursor agent its own
+  tools from the control room, with a key of its own.
+- **Control room: agents that work together.** The team file says which agent may write to which
+  (`talksTo`), one way, and the messages go through the guard. Text from outside and private data keep
+  their marks from agent to agent, and `askAfterOutsideText` makes sending and spending wait for a
+  person when such text may be behind it. Tools get only the credentials they declare under `uses`;
+  the values are cut out of results and refused in calls that go outside. The page shows how far
+  somebody would get by taking over one agent, and who can really get a credential used although only
+  one agent has it.
+- **Control room: alerts.** `onAlert` tells your code when an agent tries what it may not do, keeps
+  looking for a way, is about to send out private data or a key, or when a request from outside reached
+  a decision through other agents. Repeats are held back. `onWaiting` tells it when a question starts to
+  wait, and `webhook()` sends both to Slack, Discord, Teams or any address that takes JSON.
+- **`agent-guard-room`** runs the control room as a service: the page, everyone's link and the
+  notifications, set up with environment variables. You host it, with HTTPS in front
+  ([guide](docs/host-the-control-room.md)).
+- **Check: `--format html`** writes one page in plain words: what to fix, and what each agent can do
+  without asking, after asking, or not clearly from the files.
+- **Check: shorter text output.** A server the files say nothing about takes one line instead of one
+  per capability, and notes with the same fix are one entry.
+- **Decision events name the resource on refusals.** `onDecision` now gives `resourceId` when
+  `prepare` refuses a call after the tool resolved it: a resource outside the grant, another tenant,
+  a recipient, a budget or a policy. A task with no grant at all for the tool is still refused before
+  the tool's callbacks run, so that event names only the tool. An ID that contains one of the guard's
+  `secretValues` is left out of every decision event.
+- **Check: AGC-PERM-008 (high, only with `--base`).** A change that gives an existing agent a shell,
+  while it can read outside content and send data out, now fails by default. It used to be listed as
+  widened authority and pass. Full scans and new agents do not report it.
+- **Check: AGC-SEC-001** no longer reads a file or folder path in a variable such as `TOKENS` as a
+  credential. Base64 that starts with a slash, and 20 or more letters and digits in a row inside a path,
+  are still reported.
+
 ## 1.10.0 — 2026-12-23
 
 ### Agent Guard Check: fewer false alarms on real repositories
