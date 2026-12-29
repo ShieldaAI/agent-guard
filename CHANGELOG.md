@@ -18,7 +18,8 @@
   their marks from agent to agent, and `askAfterOutsideText` makes sending and spending wait for a
   person when such text may be behind it. Tools get only the credentials they declare under `uses`;
   the values are cut out of results and refused in calls that go outside. The page shows how far
-  somebody would get by taking over one agent.
+  somebody would get by taking over one agent, and who can really get a credential used although only
+  one agent has it.
 - **Check: `--format html`** writes one page in plain words: what to fix, and what each agent can do
   without asking, after asking, or not clearly from the files.
 - **Check: shorter text output.** A server the files say nothing about takes one line instead of one

@@ -47,6 +47,8 @@ export interface RoleDefinition {
   job: string;
   /** Who answers for it. */
   owner?: string;
+  /** The part of the company it belongs to: `Finance`. For the page; it allows and refuses nothing. */
+  group?: string;
   can: Readonly<Record<string, readonly string[] | PermissionRule>>;
   /**
    * Which other kinds of agents it may write to, and what about. One way: for an answer, the
@@ -92,6 +94,7 @@ export interface Role {
   readonly name: string;
   readonly job: string;
   readonly owner: string | undefined;
+  readonly group: string | undefined;
   readonly rules: ReadonlyMap<string, Rule>;
   readonly talksTo: ReadonlyMap<string, Readonly<{ about: string; ask: boolean }>>;
   readonly sendsTo: readonly string[];
@@ -175,7 +178,11 @@ export function readTeam(input: TeamDefinition): Team {
   for (const [name, value] of Object.entries(kinds)) {
     const at = `agents.${name}`;
     const role = record(value, at);
-    only(role, ['job', 'owner', 'can', 'talksTo', 'sendsTo', 'maxCalls', 'hours', 'maxConcurrent', 'maxCost'], at);
+    only(
+      role,
+      ['job', 'owner', 'group', 'can', 'talksTo', 'sendsTo', 'maxCalls', 'hours', 'maxConcurrent', 'maxCost'],
+      at,
+    );
     text(name, at, 100);
     const rules = new Map<string, Rule>();
     const talksTo = new Map<string, Readonly<{ about: string; ask: boolean }>>();
@@ -224,6 +231,7 @@ export function readTeam(input: TeamDefinition): Team {
         name,
         job: text(role.job, `${at}.job`, 300),
         owner: role.owner === undefined ? undefined : text(role.owner, `${at}.owner`),
+        group: role.group === undefined ? undefined : text(role.group, `${at}.group`, 60),
         rules,
         talksTo,
         sendsTo: role.sendsTo === undefined ? Object.freeze([]) : texts(role.sendsTo, `${at}.sendsTo`),

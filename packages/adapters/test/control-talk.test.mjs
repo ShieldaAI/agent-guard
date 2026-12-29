@@ -396,6 +396,74 @@ test('a risk an agent has itself is not repeated for everyone it can write to', 
   assert.equal(problems.filter(p => p.code === 'OUTSIDE_TEXT_TRAVELS').length, 0);
 });
 
+test('who can really get a key used, through how many others, and what closes it', async () => {
+  const agent = (group, can, talksTo) => ({
+    job: 'x',
+    group,
+    maxCalls: 9,
+    hours: 1,
+    can,
+    ...(talksTo ? { talksTo } : {}),
+  });
+  const chain = (gate, extra = {}) => ({
+    askAfterOutsideText: [],
+    agents: {
+      support: agent('Front', { ticket_read: ['ticket:1'] }, { planner: 'x' }),
+      planner: agent('Between', {}, { finance: gate }),
+      finance: agent('Finance', { charge_read: ['charge:1'] }, { payer: 'x' }),
+      payer: agent('Finance', { refund: ['charge:1'] }),
+      coder: agent('Code', { code_write: ['repo:app'] }),
+    },
+    credentials: { stripe: 'the Stripe key', mail: 'the mail key', bank: 'the bank key' },
+    tools: {
+      ticket_read: { does: 'read a ticket', effect: 'read' },
+      charge_read: { does: 'look up a charge', effect: 'read', uses: ['stripe'] },
+      refund: { does: 'pay money out', effect: 'pay', uses: ['bank'] },
+      email: { does: 'email a customer', effect: 'send', uses: ['mail'] },
+      customer_read: { does: 'read a customer record', effect: 'read' },
+      code_write: { does: 'change the code', effect: 'change' },
+    },
+    ...extra,
+  });
+  const look = team => {
+    const shot = company({ team }).room.snapshot();
+    const bank = shot.credentials.find(item => item.name === 'bank');
+    return { shot, roles: bank.roles, ways: bank.through.map(way => [way.role, way.via.length, way.person]) };
+  };
+  const open = look(chain('x'));
+  assert.deepEqual(open.roles, ['payer']);
+  assert.deepEqual(open.ways, [
+    ['support', 3, false],
+    ['planner', 2, false],
+    ['finance', 1, false],
+  ]);
+  assert.equal(open.shot.roles[0].group, 'Front');
+  const found = open.shot.problems.find(item => item.code === 'OUTSIDE_TEXT_TRAVELS');
+  // The way between the groups, not the one inside Finance.
+  assert.match(found.fix, /read what Support writes to Planner/);
+  // Following the advice, or asking after outside text, puts a person on the way and settles the warning.
+  const watched = look(chain({ about: 'x', ask: true }));
+  assert.deepEqual(watched.ways, [
+    ['support', 3, true],
+    ['planner', 2, true],
+    ['finance', 1, false],
+  ]);
+  assert.equal(
+    watched.shot.problems.some(item => item.code === 'OUTSIDE_TEXT_TRAVELS'),
+    false,
+  );
+  const marked = look(chain('x', { askAfterOutsideText: ['pay'] }));
+  assert.deepEqual(marked.ways, [
+    ['support', 3, true],
+    ['planner', 2, false],
+    ['finance', 1, false],
+  ]);
+  assert.equal(
+    marked.shot.problems.some(item => item.code === 'OUTSIDE_TEXT_TRAVELS'),
+    false,
+  );
+});
+
 test('a supervised way does not hide an open one', () => {
   const { room } = company({
     talks: { support: { mailer: { about: 'news', ask: true } } },

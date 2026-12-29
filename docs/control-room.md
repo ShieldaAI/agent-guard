@@ -178,6 +178,14 @@ encoded or split one is not recognised.
 **If one agent were taken over.** The page draws who may write to whom and what each one can do. Pick
 an agent to see what somebody could cause through it: without a person, only after a yes, or not at all.
 
+Or pick a credential and see who can really get it used. Often one agent has it and several others reach
+it through a chain that nobody drew on purpose: Support writes to a planner, the planner to Billing,
+Billing to the one agent that pays. "Worth knowing" names such a chain when it starts with text from
+outside and ends in sending or paying, and the one conversation that closes it when a person reads it.
+
+`group: 'Finance'` on an agent draws the agents of one part of the company together. It is for the
+page: what separates groups is `talksTo`.
+
 ## Agents in Claude Code, Codex, Cursor and other MCP clients
 
 `agentKeys` writes one private file per agent. `agent-guard-connect` is a small MCP server that

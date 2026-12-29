@@ -1,5 +1,6 @@
 import type { GuardDescription } from '@shieldaai/agent-guard';
 import type { PermissionView, RoomSnapshot } from './control.js';
+import { gate } from './reach.js';
 import type { ToolEffect } from './team.js';
 
 /** Something on the page a person should look at, in plain words. */
@@ -102,13 +103,19 @@ export function findProblems(room: Omit<RoomSnapshot, 'problems'>, guard: GuardD
             !askedLater(item.tool, item.effect),
         );
         if (open.length === 0) continue;
+        const sources = room.roles.filter(item => item.readsOutside.length > 0 && item.role !== way.role);
+        const shut = gate(
+          sources.map(item => item.role),
+          way.role,
+          room.roles,
+        );
         const through = way.via.map(title);
         found.push({
           level: 'now',
           code: 'OUTSIDE_TEXT_TRAVELS',
           ...about,
           text: `${who} reads text written by people outside (${list(outside.map(item => item.does))}) and can pass it on to ${through.join(', which can write to ')}. ${title(way.role)} can ${list(open.map(item => item.does))} without asking anyone, so a message from outside could get there.`,
-          fix: `Add askAfterOutsideText: [${[...new Set(open.map(item => (item.effect === 'pay' ? "'pay'" : "'send'")))].join(', ')}] to the team file, so a person is asked whenever such text was involved.`,
+          fix: `Add askAfterOutsideText: [${[...new Set(open.map(item => (item.effect === 'pay' ? "'pay'" : "'send'")))].join(', ')}] to the team file, so a person is asked whenever such text was involved.${shut ? ` Or have a person read what ${title(shut.from)} writes to ${title(shut.to)} (ask: true under talksTo): that closes every way from outside to ${title(way.role)}.` : ''}`,
         });
       }
     for (const item of role.can) {

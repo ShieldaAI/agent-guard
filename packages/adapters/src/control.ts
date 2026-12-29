@@ -31,7 +31,7 @@ import {
   type ToolEffect,
 } from './team.js';
 import { jsonBytes, MAX_UNREAD, talkTools, type Message, type Trail } from './talk.js';
-import { reachOf, type ReachView } from './reach.js';
+import { keyWays, reachOf, type KeyWay, type ReachView } from './reach.js';
 import { findProblems, type Problem } from './problems.js';
 
 type Execute = ToolDefinition['execute'];
@@ -186,6 +186,7 @@ export interface RoleView {
   readonly role: string;
   readonly job: string;
   readonly owner?: string;
+  readonly group?: string;
   /** How many agents of this kind are at work. */
   readonly agents: number;
   readonly paused: boolean;
@@ -248,6 +249,8 @@ export interface RoomSnapshot {
     readonly tools: readonly string[];
     /** Kinds of agents that have one of these tools. */
     readonly roles: readonly string[];
+    /** Kinds that have none, and could still get it used by talking others into it. */
+    readonly through: readonly KeyWay[];
   }[];
   /** What an agent asks about once it has touched text from outside. */
   readonly askAfterOutsideText: readonly ToolEffect[];
@@ -1066,6 +1069,7 @@ export class ControlRoom {
         role: role.name,
         job: role.job,
         ...(role.owner === undefined ? {} : { owner: role.owner }),
+        ...(role.group === undefined ? {} : { group: role.group }),
         agents: agents.size - overdue(agents.values(), now),
         paused: this.#allPaused || this.#paused.has(role.name),
         can: [...role.rules.values()].map(rule => {
@@ -1148,6 +1152,7 @@ export class ControlRoom {
           held: this.#credentials.has(name),
           tools,
           roles: kinds.filter(kind => kind.can.some(item => tools.includes(item.tool))).map(kind => kind.role),
+          through: keyWays(name, roles),
         };
       }),
       askAfterOutsideText: [...this.#team.askAfterOutsideText],
