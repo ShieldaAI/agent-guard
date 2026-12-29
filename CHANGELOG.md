@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.1 — 2026-12-29
+
+- **Agent Guard Check, MCP server:** every tool now says `destructiveHint: false`. The three tools were
+  already marked read-only; some plugin directories and clients want this hint written out too.
+
 ## 1.11.0 — 2026-12-29
 
 - **Control room (preview): a page for the people behind the agents.** One team file says in plain
