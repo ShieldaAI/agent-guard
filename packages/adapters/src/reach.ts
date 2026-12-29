@@ -19,10 +19,10 @@ export interface ReachView {
   }[];
 }
 
-/** A kind of agent that has no tool for a credential, but could get one used through others. */
+/** How a kind of agent could get a credential used: by itself, or through others. */
 export interface KeyWay {
   readonly role: string;
-  /** Who the request would pass, ending with the agent that has the tool. */
+  /** Who the request would pass, ending with the agent that has the tool. Empty when it has one itself. */
   readonly via: readonly string[];
   /** A person is always asked before the credential is used, or reads a message on the way. */
   readonly person: boolean;
@@ -69,21 +69,19 @@ export function reachOf(
   );
 }
 
-/** @internal Who could get a credential used without having a tool for it. The open ways win over the ones a person sees. */
+/** @internal Who could get a credential used, the ones that have it included. An open way wins over one a person sees. */
 export function keyWays(credential: string, roles: readonly RoleView[]): readonly KeyWay[] {
   const found: KeyWay[] = [];
   for (const role of roles) {
     let best: KeyWay | undefined;
-    let holds = false;
     for (const way of role.reach)
       for (const item of way.can) {
         if (!item.uses.includes(credential)) continue;
-        if (way.via.length === 0) holds = true;
         const person = way.personOnTheWay || item.on.every(place => place.ask);
         if (!best || (best.person && !person) || (best.person === person && way.via.length < best.via.length))
           best = { role: role.role, via: way.via, person };
       }
-    if (best && !holds) found.push(Object.freeze(best));
+    if (best) found.push(Object.freeze(best));
   }
   return Object.freeze(found);
 }

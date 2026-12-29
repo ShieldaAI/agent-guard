@@ -188,37 +188,36 @@ page: what separates groups is `talksTo`.
 
 ## Get told when an agent tries more
 
-Stopping a call is not enough if nobody hears of it. `onAlert` tells your code, and you send it to where
-people look:
+Stopping a call is not enough if nobody hears of it. The room calls your `onAlert` when an agent tries to
+get further, and `onWaiting` when a question starts to wait. Nothing is sent until you connect them.
+`webhook()` posts both to Slack, Discord, Teams or any address that takes JSON:
 
 ```js
-new ControlRoom({
-  team,
-  tools,
-  onAlert: ({ level, text, fix, owner }) =>
-    fetch(process.env.CHAT_WEBHOOK, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text: `${level === 'urgent' ? 'URGENT: ' : ''}${text} ${fix} (${owner ?? 'nobody in charge'})` }),
-    }),
-});
+import { ControlRoom, webhook } from '@shieldaai/agent-guard-adapters/control';
+
+const chat = webhook({ url: process.env.AGENT_GUARD_ALERT_WEBHOOK });
+new ControlRoom({ team, tools, onAlert: chat.onAlert, onWaiting: chat.onWaiting });
 ```
+
+Setting up the webhook, and an address where people can open the page at any moment:
+[Host the control room and get notified](host-the-control-room.md).
 
 | Code | Level | When |
 | --- | --- | --- |
 | `BEYOND_PERMISSION`, `BEYOND_TALK` | notice | It tried a tool, a thing, a recipient or an agent that is not on its list |
 | `KEEPS_TRYING` | urgent | The same agent has tried three different things it may not do |
 | `PRIVATE_DATA_LEAVING`, `CREDENTIAL_LEAVING` | urgent | Private data or a key was in a call that goes outside |
-| `CHAIN_FROM_OUTSIDE` | notice | A person is asked for a yes, and text from outside got there through other agents. Urgent when your `explain` gives a `warn` |
-| `TOO_MANY` | urgent | More than 30 alerts of one level in an hour: the rest is held back |
+| `CHAIN_FROM_OUTSIDE` | notice | A person is asked for a yes, and text from outside got there through other agents. Not for reading or writing to an agent. Urgent when your `explain` gives a `warn` |
+| `TOO_MANY` | urgent | More than 10 alerts of one level about one kind of agent in an hour, or 30 in all: the rest is held back. `role` is missing when it is about all |
 
 The first one comes at once, repeats at 10, 100 and 1,000 times within the hour. Pauses, switches and
 used-up budgets raise none. The text is made of words from the team file, never of what an agent wrote, so
-nobody can put a link into your chat through it. The hook may act too: `room.pause(role, { by: 'alert' })`.
+nobody can put a link into your chat through it. Your function may act too:
+`if (role) room.pause(role, { by: 'alert' })`. Without the `if`, an alert about no one agent pauses everyone.
 
 An alert says that something was tried, not that somebody attacked: agents also try things by mistake.
-What an agent may do alone raises none, even when it was talked into it. For questions that wait, use
-`approvals.onPending`; for every single decision, `onDecision`.
+What an agent may do alone raises none, even when it was talked into it. For every single decision use
+`onDecision`.
 
 ## Agents in Claude Code, Codex, Cursor and other MCP clients
 
@@ -293,7 +292,7 @@ waiting calls would send. Agent, tool and resource names stay in it.
 - Call `agent.stop()` when an agent's work is done. The room then forgets it and its id is free.
 - One process, in memory. A restart forgets what was waiting, the counters, pauses and switches.
 - The server speaks plain HTTP on this computer. For anyone else, put TLS and your own sign-in in
-  front and name the host in `publicHosts`.
+  front and set `publicUrl` ([how to host it](host-the-control-room.md)).
 - Whoever holds a person's link can decide as that person. Give most people `own` or `watch`; every
   card says who can say yes to it.
 - `own` also lets a person pause everyone, because stopping is always safe. Starting everyone again

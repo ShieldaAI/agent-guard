@@ -11,6 +11,8 @@ const USAGE = `Usage: agent-guard-connect --key-file <file> [--url http://127.0.
 An MCP server (stdio) that gives one agent its own tools from an Agent Guard control room.
 Start the room with startControlServer({ agentKeys: { folder } }); it writes one key file per agent.
 `;
+/** The protocol versions this speaks, newest first. */
+const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 type Message = { id?: string | number | null; method?: string; params?: Record<string, unknown> };
 
 async function main(): Promise<void> {
@@ -28,6 +30,7 @@ async function main(): Promise<void> {
   }
   const keyFile = values['key-file'];
   const base = new URL(values.url);
+  if (base.pathname !== '/') throw new Error('give --url without a path');
   // Without TLS the key would cross the network in the clear.
   if (base.protocol !== 'https:' && !['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname))
     throw new Error('use https for a control room on another machine');
@@ -55,7 +58,7 @@ async function main(): Promise<void> {
       if (method === 'initialize')
         answer(id, {
           result: {
-            protocolVersion: typeof params.protocolVersion === 'string' ? params.protocolVersion : '2025-06-18',
+            protocolVersion: VERSIONS.includes(String(params.protocolVersion)) ? params.protocolVersion : VERSIONS[0],
             capabilities: { tools: {} },
             serverInfo: { name: 'agent-guard-connect', version: '1' },
           },

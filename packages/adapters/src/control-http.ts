@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
-import type { ControlRoom } from './control.js';
+import type { ControlRoom, RoomAgent } from './control.js';
 import { controlPage } from './control-page.js';
 import { weak } from './decide-http.js';
 import { AdapterError, isAdapterError } from './errors.js';
@@ -28,8 +28,11 @@ export interface ControlServerOptions {
   port?: number;
   /** Address to listen on; default `127.0.0.1`. Plain HTTP: anywhere else put TLS in front. */
   host?: string;
-  /** Host names the page is opened under when it sits behind a proxy, for example `agents.example.com`. */
-  publicHosts?: readonly string[];
+  /**
+   * The address people open when TLS or a proxy sits in front, for example `https://agents.example.com`.
+   * `link()` then uses it.
+   */
+  publicUrl?: string;
   /**
    * Also let running agents reach their tools here, for `agent-guard-connect`. The server writes one
    * private file per agent into this folder, `<agent id>.key`, new on every start.
@@ -41,7 +44,7 @@ export interface ControlServer {
   readonly server: Server;
   /** For example `http://127.0.0.1:7400`. */
   readonly url: string;
-  /** The page address for one person. The key is after the `#`, which browsers do not send to the server. */
+  /** The page address for one person, under `publicUrl` when there is one. The key is after the `#`, which browsers do not send to the server. */
   link(person: string): string;
   /** Lets an agent started later in through `agent-guard-connect`: writes its key file. */
   admit(agentId: string): void;
@@ -118,14 +121,25 @@ export async function startControlServer(options: ControlServerOptions): Promise
   if (typeof host !== 'string' || (isIP(host) === 0 && host !== 'localhost')) bad('HOST');
   const port = options.port ?? 0;
   if (!Number.isSafeInteger(port) || port < 0 || port > 65_535) bad('PORT');
-  /** Agent id by the hash of its key, and the other way round. */
-  const agents = new Map<string, string>();
+  let shown: URL | undefined;
+  if (options.publicUrl !== undefined) {
+    if (typeof options.publicUrl !== 'string' || !URL.canParse(options.publicUrl)) bad('PUBLIC_URL');
+    shown = new URL(options.publicUrl);
+    // The page lives at the root, and a key must not cross a network in the clear.
+    const near = ['127.0.0.1', 'localhost', '[::1]'].includes(shown.hostname);
+    if (!(shown.protocol === 'https:' || (near && shown.protocol === 'http:')) || shown.href !== `${shown.origin}/`)
+      bad('PUBLIC_URL');
+  }
+  /** The very agent a key was made for: its id may belong to another one later. */
+  const agents = new Map<string, RoomAgent>();
+  /** The hash of its key by agent id. */
   const hashes = new Map<string, string>();
   /** `Writer.key` and `writer.key` are one file on many disks: two agents would share a key. */
   const files = new Map<string, string>();
   const folder = options.agentKeys?.folder;
   const admit = (id: string): void => {
-    if (folder === undefined || room.agent(id) === undefined || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(id))
+    const agent = room.agent(id);
+    if (folder === undefined || agent === undefined || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(id))
       return bad('AGENT');
     const taken = files.get(id.toLowerCase());
     if (taken !== undefined && taken !== id && room.agent(taken) !== undefined) return bad('AGENT_CASE');
@@ -137,7 +151,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
     writeFileSync(file, key, { mode: 0o600, flag: 'wx' });
     const hash = digest(key).toString('hex');
     agents.delete(hashes.get(id) ?? '');
-    agents.set(hash, id);
+    agents.set(hash, agent);
     hashes.set(id, hash);
   };
   if (folder !== undefined) {
@@ -149,8 +163,11 @@ export async function startControlServer(options: ControlServerOptions): Promise
   /** What someone who answers only for their own agents may do. Stopping everyone is always safe. */
   const isOwn = (route: string, body: Body, name: string): boolean => {
     if (route === '/api/pause' && body.role === undefined) return true;
-    const about = route === '/api/pause' || route === '/api/resume' ? body.role : body.id;
-    return route !== '/api/switch' && typeof about === 'string' && room.ownerOf(about) === name;
+    if (route === '/api/pause' || route === '/api/resume')
+      return typeof body.role === 'string' && room.ownerOf({ role: body.role }) === name;
+    if (typeof body.id !== 'string') return false;
+    if (route === '/api/end-standing') return room.ownerOf({ standing: body.id }) === name;
+    return (route === '/api/approve' || route === '/api/decline') && room.ownerOf({ call: body.id }) === name;
   };
   const page = controlPage(null);
   // A page on another site could point its own host name at this address (DNS rebinding).
@@ -159,7 +176,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
     'localhost',
     '[::1]',
     isIP(host) === 6 ? `[${host}]` : host,
-    ...(options.publicHosts ?? []),
+    ...(shown ? [shown.hostname] : []),
   ]);
   const find = (header: string | undefined): Buffer | undefined =>
     header !== undefined && header.startsWith('Bearer ') && header.length < 300 ? digest(header.slice(7)) : undefined;
@@ -197,7 +214,9 @@ export async function startControlServer(options: ControlServerOptions): Promise
     }
   };
 
-  const server = createServer({ maxHeaderSize: 8_192, requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
+  // Checked often: connections that say nothing would otherwise keep people out for half a minute.
+  const timing = { requestTimeout: 15_000, headersTimeout: 5_000, connectionsCheckingInterval: 2_000 };
+  const server = createServer({ maxHeaderSize: 8_192, ...timing }, (req, res) => {
     const send = (status: number, value: string, type: string): void => {
       if (res.headersSent || res.destroyed) return;
       res.writeHead(status, {
@@ -206,16 +225,24 @@ export async function startControlServer(options: ControlServerOptions): Promise
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
         'Content-Security-Policy': page.policy,
+        // The rest of a request that was too long is not read.
+        ...(status === 413 ? { Connection: 'close' } : {}),
       });
       res.end(value);
     };
     const json = (status: number, value: unknown): void => send(status, JSON.stringify(value), 'application/json');
     void (async () => {
       try {
+        // For the platform that runs it. Says only that the process answers.
+        if (req.url === '/healthz' && req.method === 'GET') return send(200, 'ok', 'text/plain');
         const site = (req.headers.host ?? '').replace(/:\d+$/, '').toLowerCase();
         if (!names.has(site)) throw new Refused(403, 'REQUEST_DENIED');
         const { origin } = req.headers;
-        if (origin !== undefined && (!URL.canParse(origin) || new URL(origin).host !== req.headers.host))
+        if (
+          origin !== undefined &&
+          origin !== shown?.origin &&
+          (!URL.canParse(origin) || new URL(origin).host !== req.headers.host)
+        )
           throw new Refused(403, 'REQUEST_DENIED');
         const route = req.url ?? '';
         if (route === '/' && req.method === 'GET') return send(200, page.html, 'text/html; charset=utf-8');
@@ -223,14 +250,14 @@ export async function startControlServer(options: ControlServerOptions): Promise
         if (route.startsWith('/agent/')) {
           // Found by the hash of the key: how long that takes says nothing about the key itself.
           const hash = key?.toString('hex') ?? '';
-          const id = agents.get(hash);
-          const agent = id === undefined ? undefined : room.agent(id);
+          const agent = agents.get(hash);
           // An agent's key is not for browsers: a page that got hold of one gets nothing.
-          if (!agent && id !== undefined) {
+          const gone = agent !== undefined && room.agent(agent.id) !== agent;
+          if (gone) {
             agents.delete(hash);
-            hashes.delete(id);
+            if (hashes.get(agent.id) === hash) hashes.delete(agent.id);
           }
-          if (!agent || origin !== undefined) throw new Refused(401, 'UNAUTHENTICATED');
+          if (!agent || gone || origin !== undefined) throw new Refused(401, 'UNAUTHENTICATED');
           if (req.method !== 'POST') throw new Refused(405, 'REQUEST_DENIED');
           const body = await readBody(req);
           if (route === '/agent/tools') return json(200, { tools: agent.tools });
@@ -272,7 +299,7 @@ export async function startControlServer(options: ControlServerOptions): Promise
   return Object.freeze({
     server,
     url,
-    link: (name: string) => `${url}/#${people.find(item => item.name === name)?.key ?? bad('PERSON')}`,
+    link: (name: string) => `${shown?.origin ?? url}/#${people.find(item => item.name === name)?.key ?? bad('PERSON')}`,
     admit,
     close: () =>
       new Promise<void>((resolve, reject) => {

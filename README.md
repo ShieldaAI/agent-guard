@@ -13,7 +13,7 @@ It has two parts, and you can use either one alone.
 | You need | Nothing installed: `npx` or a GitHub Action. No account, no network calls. | Code changes in your agent: Node.js 22+, or any language over HTTP (preview) |
 | Typical user | A platform or security team reviewing what agents in their repositories are allowed to do | A team building an agent product or an internal agent |
 
-Open source under Apache-2.0. Current version: 1.10.0. No package has known production users yet,
+Open source under Apache-2.0. Current version: 1.11.0. No package has known production users yet,
 so pin exact versions.
 
 ## Why
@@ -34,7 +34,7 @@ recipient you did not list, reuse an approval or spend past its budget.
 Run it in any repository:
 
 ```sh
-npx @shieldaai/agent-guard-check@1.10.0
+npx @shieldaai/agent-guard-check@1.11.0
 ```
 
 Or on every pull request:
@@ -154,7 +154,7 @@ cannot. The other APIs work the same way ([integrations guide](docs/guides/integ
 | Claude, OpenAI, Gemini or Bedrock APIs; Vercel AI SDK; OpenAI Agents SDK; LangChain.js | One adapter call turns the guard's tools into the provider's format and runs its tool calls ([guide](docs/guides/integrations.md)) | Released |
 | Claude Code, Cursor or another MCP client | Serve your tools from an MCP server whose calls go through the guard ([example](examples/mcp-guarded-server.mjs)) | Released |
 | Python: LangChain, LangGraph, CrewAI | `pip install shieldaai-agent-guard`; `guard_tools()` wraps the tools you have ([client](clients/python/README.md)) | Preview |
-| Several agents, and people who need to see and decide | Write a team file and start the [control room](docs/control-room.md): permissions, approvals, warnings and history on one page | Preview; state is in memory |
+| Several agents, and people who need to see and decide | Write a team file and start the [control room](docs/control-room.md): permissions, approvals, warnings and history on one page. [Host it](docs/host-the-control-room.md) and get notified in your chat | Preview; state is in memory |
 | Another language, an MCP gateway you run, a hosted agent platform | Run `agent-guard-decide` and call it over HTTP before and after each tool call ([decision API](docs/decide-api.md)) | Preview; not yet run behind a real gateway |
 | Your sign-in and your backend | Your backend creates a task for the signed-in user and hands the agent only that task. The guard has no identity provider of its own. | Part of the design |
 | Prompt-injection filters (NeMo Guardrails, LlamaFirewall) | Use them alongside the guard: they check the text the model reads, the guard checks the tool calls it makes. | Use together |
@@ -197,10 +197,10 @@ and maturity are in the [package guide](docs/package-guide.md#maturity).
 
 | Goal | Command or link |
 | --- | --- |
-| Scan the current repository | `npx @shieldaai/agent-guard-check@1.10.0` |
+| Scan the current repository | `npx @shieldaai/agent-guard-check@1.11.0` |
 | Gate pull requests on GitHub | `uses: ShieldaAI/agent-guard-check-action@v1` |
-| Show only what a branch made worse | `npx @shieldaai/agent-guard-check@1.10.0 --base origin/main` |
-| Propose safe fixes | `npx @shieldaai/agent-guard-check@1.10.0 --fix-dry-run` |
+| Show only what a branch made worse | `npx @shieldaai/agent-guard-check@1.11.0 --base origin/main` |
+| Propose safe fixes | `npx @shieldaai/agent-guard-check@1.11.0 --fix-dry-run` |
 | Add the guard to a Node.js agent | `npm install @shieldaai/agent-guard @shieldaai/agent-guard-adapters`, then [connect your model](docs/guides/integrations.md) |
 | Add the guard to a Python agent | `pip install shieldaai-agent-guard`, then [the client README](clients/python/README.md) |
 | Build and test from source (Node.js 22.13+) | `npm ci --ignore-scripts && npm run check` ([contributing](CONTRIBUTING.md)) |

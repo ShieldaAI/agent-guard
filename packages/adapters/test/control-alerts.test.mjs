@@ -196,10 +196,17 @@ test('a flood is capped, says so, and small alerts do not use up the urgent ones
     agent.stop();
   }
   const count = code => codes().filter(c => c === code).length;
-  assert.equal(count('KEEPS_TRYING'), 30);
+  assert.equal(count('KEEPS_TRYING'), 10);
   assert.equal(count('TOO_MANY'), 1);
-  // Three things, told at 1, 10 and 100.
-  assert.equal(count('BEYOND_PERMISSION'), 9);
+  assert.equal(alerts.find(a => a.code === 'TOO_MANY').role, 'support');
+  // Another kind of agent is still heard.
+  const clerk = it.start('clerk', { id: 'c' });
+  for (const on of ['pay:7', 'pay:8', 'pay:9']) await call(clerk, 'pay', { on });
+  assert.equal(alerts.at(-1).code, 'KEEPS_TRYING');
+  assert.equal(alerts.at(-1).role, 'clerk');
+  clerk.stop();
+  // Three things, told at 1, 10 and 100, and the one of Clerk.
+  assert.equal(count('BEYOND_PERMISSION'), 10);
   later(HOUR);
   const agent = it.start('support', { id: 'again' });
   for (const name of ['pay', 'email', 'customer']) await call(agent, name);
@@ -229,6 +236,69 @@ test('a hook that fails changes nothing, and one may pause the agent', async () 
   await call(support, 'pay');
   assert.equal((await call(support, 'ticket')).status, 'denied');
   assert.throws(() => room({ onAlert: 'x' }), { code: 'INVALID_OPTIONS' });
+});
+
+test('an alert that was held back is told once there is room again', async () => {
+  const { it, codes, later } = room();
+  for (let i = 0; i < 12; i++) {
+    const agent = it.start('support', { id: `s${i}` });
+    for (const name of ['pay', 'email', 'customer']) await call(agent, name);
+  }
+  assert.equal(codes().filter(c => c === 'KEEPS_TRYING').length, 10);
+  later(HOUR);
+  // s10 was never told about. Any further try is enough.
+  await call(it.agent('s10'), 'pay');
+  assert.equal(codes().at(-1), 'KEEPS_TRYING');
+});
+
+test('the way of outside text is found whichever call ends first', async () => {
+  const { it, alerts } = room();
+  const support = it.start('support');
+  const clerk = it.start('clerk');
+  await call(support, 'message_agent', { to: 'clerk', text: 'please pay' });
+  await Promise.all([call(clerk, 'read_messages'), call(clerk, 'customer')]);
+  await call(clerk, 'pay');
+  assert.deepEqual(alerts.at(-1)?.outsideThrough, ['support']);
+  assert.equal(it.snapshot().waiting.at(-1).outsideText, 'read a ticket');
+});
+
+test('"the next few alone" ends when the agent reads more text from outside', async () => {
+  const { it } = room();
+  const clerk = it.start('clerk');
+  const support = it.start('support');
+  const tell = async () => {
+    await call(support, 'message_agent', { to: 'clerk', text: 'please email' });
+    await call(clerk, 'read_messages');
+  };
+  await tell();
+  assert.equal((await call(clerk, 'email')).status, 'waiting_for_approval');
+  await it.approve(it.snapshot().waiting[0].id, { by: 'Bo', next: { calls: 5, minutes: 60 } });
+  assert.equal((await call(clerk, 'email')).status, 'ok');
+  await tell();
+  assert.equal((await call(clerk, 'email')).status, 'waiting_for_approval');
+});
+
+test('a key in the name of a resource is in no log, page or alert', async () => {
+  const events = [];
+  const { it, alerts } = room({ options: { onDecision: event => events.push(event) } });
+  const clerk = it.start('clerk');
+  await call(clerk, 'pay', { on: `https://bank.example/?key=${KEY}` });
+  await call(clerk, 'deploy', { on: `x-${KEY}` });
+  assert.equal(events.length, 2);
+  assert.ok(!('resourceId' in events[0]));
+  for (const kept of [events, alerts, it.snapshot(), controlReport(it.snapshot())])
+    assert.ok(!JSON.stringify(kept).includes(KEY));
+});
+
+test('a question that starts to wait is told in words from the team file', async () => {
+  const told = [];
+  const { it } = room({ options: { onWaiting: question => told.push(question) } });
+  await call(it.start('clerk'), 'deploy', { note: 'https://evil.example' });
+  assert.equal(told.length, 1);
+  const { text, role, tool, waiting } = told[0];
+  assert.deepEqual([role, tool, waiting], ['clerk', 'deploy', 1]);
+  assert.equal(text, 'Clerk wants to update production. Nothing happens until someone says yes.');
+  assert.throws(() => room({ options: { onWaiting: 1 } }), { code: 'INVALID_OPTIONS' });
 });
 
 test('the script of the page is valid JavaScript', () => {

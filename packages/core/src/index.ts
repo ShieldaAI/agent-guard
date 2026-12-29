@@ -4,7 +4,12 @@ import { Buffer } from 'node:buffer';
 import { canonicalJson, digestJson, immutableJson, type JsonObject } from './json.js';
 import { diffFrozenDefinitions } from './tool-diff.js';
 import { GuardError, safeErrorDetail } from './types.js';
-import { assertActionAuthority, type AuthorityPhase, type AuthorityView } from './authorization.js';
+import {
+  assertActionAuthority,
+  type AuthorityPhase,
+  type AuthorityView,
+  containsLiteralSecret,
+} from './authorization.js';
 import { PolicyAdmission } from './policy-admission.js';
 import type {
   Action,
@@ -926,7 +931,10 @@ export class AgentGuard {
         principalId: task.identity.principalId,
         ...(detail.tool === undefined ? {} : { tool: detail.tool }),
         ...(detail.actionId === undefined ? {} : { actionId: detail.actionId }),
-        ...(detail.resourceId === undefined ? {} : { resourceId: detail.resourceId }),
+        // An ID built from arguments can carry a secret, and this event goes to logs.
+        ...(detail.resourceId === undefined || containsLiteralSecret(detail.resourceId, this.#secrets)
+          ? {}
+          : { resourceId: detail.resourceId }),
         ...(approverId === undefined ? {} : { approverId }),
         ...(code === undefined ? {} : { code }),
       });

@@ -32,7 +32,7 @@ import {
 } from './team.js';
 import { jsonBytes, MAX_UNREAD, talkTools, type Message, type Trail } from './talk.js';
 import { keyWays, reachOf, type KeyWay, type ReachView } from './reach.js';
-import { Alerts, keepsTrying, type RoomAlert } from './alerts.js';
+import { Alerts, DIFFERENT, type RoomAlert, type RoomQuestion } from './alerts.js';
 import { findProblems, type Problem } from './problems.js';
 
 type Execute = ToolDefinition['execute'];
@@ -76,6 +76,11 @@ export interface ControlRoomOptions {
    * matters. Send it to where people look: chat, email, a pager. Repeats are held back.
    */
   onAlert?: (alert: RoomAlert) => void;
+  /**
+   * Called when a call starts to wait for a person's yes, so somebody can be told. In plain words;
+   * `approvals.onPending` gives the call itself. `webhook()` sends both to a chat.
+   */
+  onWaiting?: (question: RoomQuestion) => void;
   /** Every guard decision, for your log. */
   onDecision?: (event: Readonly<GuardDecision>) => void;
   /** Limits and hooks of the approval queue. */
@@ -257,8 +262,8 @@ export interface RoomSnapshot {
     readonly tools: readonly string[];
     /** Kinds of agents that have one of these tools. */
     readonly roles: readonly string[];
-    /** Kinds that have none, and could still get it used by talking others into it. */
-    readonly through: readonly KeyWay[];
+    /** Every kind that could get it used: with its own tool, or by talking others into it. */
+    readonly reachedBy: readonly KeyWay[];
   }[];
   /** What an agent asks about once it has touched text from outside. */
   readonly askAfterOutsideText: readonly ToolEffect[];
@@ -296,8 +301,9 @@ type Running = {
   stopped: boolean;
   tenant: string;
   inbox: Message[];
-  /** Different things it tried and may not do. */
+  /** Different things it tried and may not do, up to the number that is worth an alert of its own. */
   wanted: Set<string>;
+  told: boolean;
   /** Calls made on its own, by tool, where the team file limits them. */
   own?: Map<string, number>;
 };
@@ -325,7 +331,8 @@ type Standing = {
   on: string;
   left: number;
   until: number;
-  outside: boolean;
+  /** How often the agent had read text from outside when the person decided. */
+  reads: number;
 };
 
 const none = (): Counts => ({ ran: 0, waiting: 0, refused: 0, failed: 0, declined: 0, expired: 0 });
@@ -335,6 +342,7 @@ const BEYOND: ReadonlySet<string> = new Set([
   'RECIPIENT_DENIED',
   'TENANT_DENIED',
   'CONTROL_PLANE_DENIED',
+  'UNTRUSTED_CONTEXT_DENIED',
 ]);
 const titled = (name: string): string => {
   const plain = name.replace(/[-_]+/g, ' ');
@@ -404,6 +412,8 @@ export class ControlRoom {
   readonly #approvedBy = new Map<string, { by: string; standing: boolean }>();
   /** Agents that read text from outside, and what they did to get it. */
   readonly #outside = new Map<string, Trail>();
+  /** Calls that read such text, by agent. */
+  readonly #reads = new Map<string, number>();
   /** Marked text an agent is about to be handed, until the guard has decided about it. */
   readonly #handed = new Map<string, Trail>();
   /** Kinds of agents with a tool that reads text from outside, and what it does. */
@@ -424,6 +434,7 @@ export class ControlRoom {
       options.onDecision,
       options.onPerson,
       options.onAlert,
+      options.onWaiting,
       options.onHostError,
       options.onMessage,
       options.clock,
@@ -468,9 +479,13 @@ export class ControlRoom {
     });
     registerApprovedTools(
       this.guard,
-      options.tools.map(tool => this.#withCredentials(tool)),
+      options.tools.map(tool => this.#noted(this.#withCredentials(tool))),
     );
-    if (this.#team.tools.has(MESSAGE_AGENT)) registerApprovedTools(this.guard, this.#talk());
+    if (this.#team.tools.has(MESSAGE_AGENT))
+      registerApprovedTools(
+        this.guard,
+        this.#talk().map(tool => this.#noted(tool)),
+      );
     const { onPending: _, ...queueOptions } = options.approvals ?? {};
     this.#queue = new ApprovalQueue({
       // `onPending` is called by the room itself, once it knows whose call it is.
@@ -514,6 +529,25 @@ export class ControlRoom {
       found.set(name, value);
     }
     return found;
+  }
+  /** Notes where text from outside came from, when the call that reads it runs and not from whichever ends first. */
+  #noted(tool: ToolDefinition): ToolDefinition {
+    return {
+      ...tool,
+      execute: (args, context) => {
+        if (tool.readsUntrusted === true || context.action.untrusted === true) {
+          const { id } = context.task;
+          const trail =
+            tool.name === READ_MESSAGES
+              ? (this.#handed.get(id) ?? { through: [] })
+              : { does: this.#team.tools.get(tool.name)!.does, through: [] };
+          // One that came through others is what a person needs to hear about.
+          if (!this.#outside.has(id) || trail.through.length > 0) this.#outside.set(id, trail);
+          this.#reads.set(id, (this.#reads.get(id) ?? 0) + 1);
+        }
+        return tool.execute(args, context);
+      },
+    };
   }
   /** Hands a tool the credentials it declares, and takes them out of what the agent gets back. */
   #withCredentials(tool: RoomTool): ToolDefinition {
@@ -680,17 +714,21 @@ export class ControlRoom {
         ? `${words.does}, for something or someone not on its list,`
         : words.does;
     const what = `${event.tool}|${this.#roles.has(target) ? target : ''}`;
+    const late = event.code === 'UNTRUSTED_CONTEXT_DENIED';
     this.#alerts.raise(`beyond|${role.name}|${what}`, {
       ...known,
       level: 'notice',
       code: talk ? 'BEYOND_TALK' : 'BEYOND_PERMISSION',
       tool: event.tool,
-      text: `${who} tried to ${does} and was stopped. It has no permission for that.${passed(known.outsideThrough)}`,
+      text: `${who} tried to ${does} and was stopped. ${late ? 'It has read text from outside, and may not do this afterwards.' : 'It has no permission for that.'}${passed(known.outsideThrough)}`,
       fix: 'It was stopped, so nothing happened. Look at what it was working on if you did not expect this.',
     });
     const running = this.#tasks.get(event.taskId);
-    if (running && keepsTrying(running.wanted, what))
-      this.#alerts.raise(`keeps|${event.taskId}`, {
+    if (!running || running.told) return;
+    // With the exact thing it asked for, which the text leaves out: that part comes from the model.
+    if (running.wanted.size < DIFFERENT) running.wanted.add(`${what}|${event.resourceId ?? ''}`);
+    if (running.wanted.size >= DIFFERENT)
+      running.told = this.#alerts.raise(`keeps|${event.taskId}`, {
         ...known,
         level: 'urgent',
         code: 'KEEPS_TRYING',
@@ -713,6 +751,31 @@ export class ControlRoom {
       tool: entry.tool,
       text: `${titled(role.name)} wants to ${does}.${passed(known.outsideThrough)}${odd ? ' Your own check marked it as unusual.' : ''}`,
       fix: 'It waits for a yes or no on the page. Check that somebody you know really wants this.',
+    });
+  }
+  #tellWaiting(entry: PendingApproval, agent: string, role: Role): void {
+    const hook = this.#options.onWaiting;
+    const words = this.#team.tools.get(entry.tool);
+    if (!hook || !words) return;
+    // The name from the team file only: an id without one can come from the model.
+    const name = words.names?.[entry.action.resourceId];
+    const question: RoomQuestion = Object.freeze({
+      at: this.#clock(),
+      agent,
+      role: role.name,
+      ...(role.owner === undefined ? {} : { owner: role.owner }),
+      tool: entry.tool,
+      text: `${titled(role.name)} wants to ${words.does}${name === undefined ? '' : ` (${name})`}. Nothing happens until someone says yes.`,
+      waiting: this.#queue.pending().length,
+    });
+    // Later and on its own: a slow or broken hook changes nothing about the call.
+    queueMicrotask(() => {
+      try {
+        const after: unknown = hook(question);
+        if (after instanceof Promise) after.catch(error => this.#hookFailed(error));
+      } catch (error) {
+        this.#hookFailed(error);
+      }
     });
   }
   #from(agent: string, role: Role): Pick<RoomAlert, 'at' | 'agent' | 'role' | 'owner' | 'outsideThrough'> {
@@ -765,7 +828,9 @@ export class ControlRoom {
     return (effect !== undefined && asks.has(effect)) || (external && asks.has('send'));
   }
   #push(event: RoomEvent): void {
-    this.#events.push(Object.freeze(event));
+    this.#events.push(
+      Object.freeze(event.on === undefined ? event : { ...event, on: this.#clean(event.on) as string }),
+    );
     // Trimmed in blocks, so a busy room does not shift the whole list on every call.
     if (this.#events.length > this.#keep * 2) this.#events = this.#events.slice(-this.#keep);
     this.#counts[event.status] += 1;
@@ -782,14 +847,6 @@ export class ControlRoom {
     const role = this.#agents.get(event.taskId);
     const state = role === undefined ? undefined : this.#roles.get(role);
     if (!role || !state) return;
-    const words = this.#team.tools.get(event.tool ?? '');
-    if (event.untrusted && !this.#outside.has(event.taskId))
-      this.#outside.set(
-        event.taskId,
-        event.tool === READ_MESSAGES
-          ? (this.#handed.get(event.taskId) ?? { through: [] })
-          : { ...(words === undefined ? {} : { does: words.does }), through: [] },
-      );
     if (event.outcome === 'allowed') return;
     // Absent when the model named a tool that does not exist.
     const tool = event.tool ?? '';
@@ -915,7 +972,7 @@ export class ControlRoom {
       const standing = this.#standingFor(id, entry.action);
       // Outside text read since the yes was given could be what is asking now: a person looks again.
       // And a call your own check would mark in red was not what they said yes to.
-      if (standing && (standing.outside || !this.#outside.has(id)) && !this.#odd(entry.action, id, role)) {
+      if (standing && standing.reads === (this.#reads.get(id) ?? 0) && !this.#odd(entry.action, id, role)) {
         standing.left -= 1;
         this.#approvedBy.set(entry.actionId, { by: standing.by, standing: true });
         return this.#carryOut(entry.actionId, standing.by);
@@ -929,6 +986,7 @@ export class ControlRoom {
         status: 'waiting',
       });
       this.#alertChain(entry, id, definition);
+      this.#tellWaiting(entry, id, definition);
       try {
         this.#options.approvals?.onPending?.(entry);
       } catch {
@@ -970,6 +1028,7 @@ export class ControlRoom {
       tenant: options.tenantId ?? this.#tenant,
       inbox: [],
       wanted: new Set(),
+      told: false,
     };
     this.#tasks.set(id, running);
     state.agents.set(id, running);
@@ -982,6 +1041,7 @@ export class ControlRoom {
     this.#tasks.delete(id);
     this.#agents.delete(id);
     this.#outside.delete(id);
+    this.#reads.delete(id);
     this.#handed.delete(id);
   }
   /** What your code says about a call. A thrown error counts as a warning when nobody is looking. */
@@ -996,10 +1056,18 @@ export class ControlRoom {
       return true;
     }
   }
-  /** Who is in charge (`owner` in the team file) of a waiting call, a standing yes or a kind of agent. */
-  ownerOf(id: string): string | undefined {
-    const role = this.#owner.get(id)?.role ?? this.#standing.find(item => item.id === id)?.role ?? id;
-    return this.#roles.get(role)?.role.owner;
+  /**
+   * Who is in charge (`owner` in the team file) of a waiting call, a standing yes or a kind of agent.
+   * Said apart, because a kind of agent may have the same name as the id of a standing yes.
+   */
+  ownerOf(what: { call: string } | { standing: string } | { role: string }): string | undefined {
+    const role =
+      'call' in what
+        ? this.#owner.get(what.call)?.role
+        : 'standing' in what
+          ? this.#standing.find(item => item.id === what.standing)?.role
+          : what.role;
+    return role === undefined ? undefined : this.#roles.get(role)?.role.owner;
   }
   /** Ids of the agents at work. */
   agentIds(): readonly string[] {
@@ -1053,7 +1121,7 @@ export class ControlRoom {
     }
     const key = this.#key(owner.agent, entry.action);
     // As it was when the person decided: what the agent reads while the call runs is news to them.
-    const outside = this.#outside.has(owner.agent);
+    const reads = this.#reads.get(owner.agent) ?? 0;
     this.#approvedBy.set(actionId, { by, standing: false });
     this.#did(by, 'approved', actionId);
     const outcome = await this.#carryOut(actionId, by);
@@ -1064,7 +1132,7 @@ export class ControlRoom {
       this.#standing = this.#standing.filter(item => item.key !== key);
       this.#standing.push({
         id: `s${++this.#standingId}`,
-        outside,
+        reads,
         key,
         by,
         ...owner,
@@ -1146,14 +1214,16 @@ export class ControlRoom {
       tool: entry.tool,
       does: words.does,
       effect: words.effect,
-      on: words.names?.[action.resourceId] ?? action.resourceId,
+      on: words.names?.[action.resourceId] ?? (this.#clean(action.resourceId) as string),
       ...(action.recipient === undefined ? {} : { recipient: action.recipient }),
       ...(action.resourceVersion === undefined ? {} : { version: action.resourceVersion }),
       ...(sentence === undefined ? {} : { sentence }),
       ...(warn === undefined ? {} : { warn }),
       ...(advice === undefined ? {} : { advice }),
       ...(show === undefined ? {} : { show }),
-      ...(withArguments ? { args: size > MAX_TEXT ? cut(JSON.stringify(action.args)) : action.args } : {}),
+      ...(withArguments
+        ? { args: size > MAX_TEXT && entry.tool !== MESSAGE_AGENT ? cut(JSON.stringify(action.args)) : action.args }
+        : {}),
       since: entry.queuedAt,
       afterOutsideText: this.#outside.has(owner.agent),
       ...(from?.does === undefined ? {} : { outsideText: from.does }),
@@ -1262,7 +1332,7 @@ export class ControlRoom {
           held: this.#credentials.has(name),
           tools,
           roles: kinds.filter(kind => kind.can.some(item => tools.includes(item.tool))).map(kind => kind.role),
-          through: keyWays(name, roles),
+          reachedBy: keyWays(name, roles),
         };
       }),
       askAfterOutsideText: [...this.#team.askAfterOutsideText],

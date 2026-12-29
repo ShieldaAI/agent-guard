@@ -105,11 +105,14 @@ export function findProblems(room: Omit<RoomSnapshot, 'problems'>, guard: GuardD
         );
         if (open.length === 0) continue;
         const sources = room.roles.filter(item => item.readsOutside.length > 0 && item.role !== way.role);
-        const shut = gate(
-          sources.map(item => item.role),
-          way.role,
-          room.roles,
-        );
+        // If it reads such text itself, no conversation closes that.
+        const shut = kinds.get(way.role)?.readsOutside.length
+          ? undefined
+          : gate(
+              sources.map(item => item.role),
+              way.role,
+              room.roles,
+            );
         const through = way.via.map(title);
         found.push({
           level: 'now',

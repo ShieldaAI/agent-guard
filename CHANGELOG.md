@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.11.0 — 2026-12-29
 
 - **Control room (preview): a page for the people behind the agents.** One team file says in plain
   words which kind of agent may do what, and what a person must approve. The guard enforces it and the
@@ -22,7 +22,11 @@
   one agent has it.
 - **Control room: alerts.** `onAlert` tells your code when an agent tries what it may not do, keeps
   looking for a way, is about to send out private data or a key, or when a request from outside reached
-  a decision through other agents. Repeats are held back.
+  a decision through other agents. Repeats are held back. `onWaiting` tells it when a question starts to
+  wait, and `webhook()` sends both to Slack, Discord, Teams or any address that takes JSON.
+- **`agent-guard-room`** runs the control room as a service: the page, everyone's link and the
+  notifications, set up with environment variables. You host it, with HTTPS in front
+  ([guide](docs/host-the-control-room.md)).
 - **Check: `--format html`** writes one page in plain words: what to fix, and what each agent can do
   without asking, after asking, or not clearly from the files.
 - **Check: shorter text output.** A server the files say nothing about takes one line instead of one
@@ -30,12 +34,14 @@
 - **Decision events name the resource on refusals.** `onDecision` now gives `resourceId` when
   `prepare` refuses a call after the tool resolved it: a resource outside the grant, another tenant,
   a recipient, a budget or a policy. A task with no grant at all for the tool is still refused before
-  the tool's callbacks run, so that event names only the tool.
+  the tool's callbacks run, so that event names only the tool. An ID that contains one of the guard's
+  `secretValues` is left out of every decision event.
 - **Check: AGC-PERM-008 (high, only with `--base`).** A change that gives an existing agent a shell,
   while it can read outside content and send data out, now fails by default. It used to be listed as
   widened authority and pass. Full scans and new agents do not report it.
 - **Check: AGC-SEC-001** no longer reads a file or folder path in a variable such as `TOKENS` as a
-  credential. Base64 that starts with a slash, and a key inside a path, are still reported.
+  credential. Base64 that starts with a slash, and 20 or more letters and digits in a row inside a path,
+  are still reported.
 
 ## 1.10.0 — 2026-12-23
 

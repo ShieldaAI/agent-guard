@@ -428,7 +428,7 @@ test('who can really get a key used, through how many others, and what closes it
   const look = team => {
     const shot = company({ team }).room.snapshot();
     const bank = shot.credentials.find(item => item.name === 'bank');
-    return { shot, roles: bank.roles, ways: bank.through.map(way => [way.role, way.via.length, way.person]) };
+    return { shot, roles: bank.roles, ways: bank.reachedBy.map(way => [way.role, way.via.length, way.person]) };
   };
   const open = look(chain('x'));
   assert.deepEqual(open.roles, ['payer']);
@@ -436,6 +436,7 @@ test('who can really get a key used, through how many others, and what closes it
     ['support', 3, false],
     ['planner', 2, false],
     ['finance', 1, false],
+    ['payer', 0, false],
   ]);
   assert.equal(open.shot.roles[0].group, 'Front');
   const found = open.shot.problems.find(item => item.code === 'OUTSIDE_TEXT_TRAVELS');
@@ -447,6 +448,7 @@ test('who can really get a key used, through how many others, and what closes it
     ['support', 3, true],
     ['planner', 2, true],
     ['finance', 1, false],
+    ['payer', 0, false],
   ]);
   assert.equal(
     watched.shot.problems.some(item => item.code === 'OUTSIDE_TEXT_TRAVELS'),
@@ -457,11 +459,25 @@ test('who can really get a key used, through how many others, and what closes it
     ['support', 3, true],
     ['planner', 2, false],
     ['finance', 1, false],
+    ['payer', 0, false],
   ]);
   assert.equal(
     marked.shot.problems.some(item => item.code === 'OUTSIDE_TEXT_TRAVELS'),
     false,
   );
+  // An agent that asks first with its own tool, but can write to one that does not.
+  const both = chain('x');
+  both.agents.finance.can.refund = { on: ['charge:1'], ask: true };
+  assert.deepEqual(
+    look(both).ways.find(way => way[0] === 'finance'),
+    ['finance', 1, false],
+  );
+  // No conversation closes the way when the agent that pays reads tickets itself.
+  const direct = chain('x');
+  direct.agents.payer.can.ticket_read = ['ticket:1'];
+  const travels = look(direct).shot.problems.filter(item => item.code === 'OUTSIDE_TEXT_TRAVELS');
+  assert.ok(travels.length > 0);
+  for (const item of travels) assert.doesNotMatch(item.fix, /closes every way/);
 });
 
 test('a supervised way does not hide an open one', () => {

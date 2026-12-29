@@ -358,8 +358,7 @@ test('server: a person with `own` answers only for the agents they are in charge
     ['end-standing', { id: 's999' }],
   ]) {
     const [status, error] = await post(route, body);
-    if (body.id === 'writer') assert.equal(status, 404);
-    else assert.deepEqual([status, error], [403, 'NOT_YOURS'], `${route} ${JSON.stringify(body)}`);
+    assert.deepEqual([status, error], [403, 'NOT_YOURS'], `${route} ${JSON.stringify(body)}`);
   }
   assert.ok(at('payer'));
   assert.deepEqual(await post('approve', { id: at('writer').id, digest: at('writer').digest }), [200, undefined]);
