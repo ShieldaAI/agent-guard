@@ -94,6 +94,8 @@ export function findProblems(room: Omit<RoomSnapshot, 'problems'>, guard: GuardD
           item =>
             free(item) &&
             leaves(item) &&
+            // What it can do itself is already in the warning about itself.
+            !exposed.some(own => own.tool === item.tool) &&
             item.because === undefined &&
             !item.off &&
             declared.get(item.tool)?.untrustedContext == null &&

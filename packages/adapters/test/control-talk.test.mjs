@@ -383,6 +383,19 @@ test('the page says how far a taken-over agent gets', () => {
   assert.deepEqual(open.credentials.find(c => c.name === 'stripe').roles, ['billing']);
 });
 
+test('a risk an agent has itself is not repeated for everyone it can write to', () => {
+  const own = company({ team: { askAfterOutsideText: [] } });
+  const agents = Object.fromEntries(
+    Object.entries(own.team.agents).map(([name, agent]) => [
+      name,
+      { ...agent, can: { ...agent.can, ticket_read: ['ticket:1'], refund: ['charge:1'], email: ['customer:ana'] } },
+    ]),
+  );
+  const problems = company({ team: { askAfterOutsideText: [], agents } }).room.snapshot().problems;
+  assert.equal(problems.filter(p => p.code === 'OUTSIDE_TEXT_AND_FREE_HAND').length, 4);
+  assert.equal(problems.filter(p => p.code === 'OUTSIDE_TEXT_TRAVELS').length, 0);
+});
+
 test('a supervised way does not hide an open one', () => {
   const { room } = company({
     talks: { support: { mailer: { about: 'news', ask: true } } },
