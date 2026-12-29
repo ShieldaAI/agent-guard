@@ -469,7 +469,9 @@ test('many agents of one kind are one row, each held to its own tenant', async (
   assert.equal((await room.agent('elsewhere').call({ name: 'pay', input: { id: '1' } })).status, 'denied');
 });
 test('the script of the page is valid JavaScript', () => {
-  const [, code] = /<script>([\s\S]*)<\/script>/.exec(controlReport(desk().room.snapshot()));
+  const page = controlReport(desk().room.snapshot());
+  const code = page.slice(page.indexOf('<script>') + 8, page.lastIndexOf('</script>'));
+  assert.ok(code.includes('function drawMap('));
   new Script(code);
 });
 

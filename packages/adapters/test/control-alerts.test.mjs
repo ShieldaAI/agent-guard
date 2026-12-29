@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Script } from 'node:vm';
 import { ControlRoom, controlReport } from '../dist/control-entry.js';
 
 const KEY = 'bank_not_a_real_key_1234';
@@ -299,11 +298,4 @@ test('a question that starts to wait is told in words from the team file', async
   assert.deepEqual([role, tool, waiting], ['clerk', 'deploy', 1]);
   assert.equal(text, 'Clerk wants to update production. Nothing happens until someone says yes.');
   assert.throws(() => room({ options: { onWaiting: 1 } }), { code: 'INVALID_OPTIONS' });
-});
-
-test('the script of the page is valid JavaScript', () => {
-  const page = controlReport(room().it.snapshot());
-  const scripts = [...page.matchAll(/<script(?![^>]*json)[^>]*>([\s\S]*?)<\/script>/g)].map(found => found[1]);
-  assert.ok(scripts.some(code => code.includes('function drawMap(')));
-  for (const code of scripts) assert.doesNotThrow(() => new Script(code));
 });
