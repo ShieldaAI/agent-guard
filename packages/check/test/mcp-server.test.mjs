@@ -71,7 +71,15 @@ test('MCP: initialize, list tools and scan a repository', async t => {
     list.result.tools.map(tool => tool.name),
     ['scan_agent_config', 'check_agent_config_change', 'explain_agent_rule'],
   );
-  assert.ok(list.result.tools.every(tool => tool.annotations.readOnlyHint === true));
+  // Plugin directories ask for these three as explicit booleans on every tool, also a read-only one.
+  for (const { name, annotations } of list.result.tools) {
+    const { readOnlyHint, destructiveHint, openWorldHint } = annotations;
+    assert.deepEqual(
+      { readOnlyHint, destructiveHint, openWorldHint },
+      { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      name,
+    );
+  }
   assert.equal(scanned.result.isError, false);
   assert.match(scanned.result.content[0].text, /\[critical\] AGC-PERM-001 at \.claude\/settings\.json:3/);
   assert.match(rule.result.content[0].text, /^AGC-TRI-001: Lethal trifecta/);

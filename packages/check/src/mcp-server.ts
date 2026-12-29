@@ -45,7 +45,7 @@ const TOOLS = [
       },
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true },
   },
   {
     name: 'check_agent_config_change',
@@ -60,7 +60,7 @@ const TOOLS = [
       required: ['base'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true },
   },
   {
     name: 'explain_agent_rule',
@@ -72,7 +72,7 @@ const TOOLS = [
       required: ['id'],
       additionalProperties: false,
     },
-    annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true },
   },
 ];
 
