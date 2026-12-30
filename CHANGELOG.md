@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.12.0 — 2026-12-30
 
 - **Control room: fail the build when a new route appears.** `agent-guard-room room.mjs --save-routes
   agent-routes.txt` writes down what can happen without a person: the ways from outside text to a key or
