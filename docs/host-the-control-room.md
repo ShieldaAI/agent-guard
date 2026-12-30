@@ -20,6 +20,8 @@ npx agent-guard-room room.mjs --links        # each person's own link
 npx agent-guard-room room.mjs                # the page is at http://127.0.0.1:7400
 ```
 
+The same command can [fail a build when a new route to a key appears](control-room.md#fail-the-build-when-a-new-route-appears).
+
 Everything that differs between machines is an environment variable:
 
 | Variable | Needed | Meaning |

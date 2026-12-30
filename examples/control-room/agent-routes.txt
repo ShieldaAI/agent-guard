@@ -1,0 +1,5 @@
+# What these agents do without a person being asked. Agent Guard, routes 1.
+# Written by agent-guard-room --save-routes. Do not edit: change the team file and save again.
+alone support: ticket_read on tickets
+guard deploy: one yes covers one call
+outside support: ticket_read
