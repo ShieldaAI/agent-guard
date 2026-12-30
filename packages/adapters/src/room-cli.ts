@@ -2,7 +2,7 @@
 // agent-guard-room: runs one control room and its page as a service. Settings that differ between
 // machines, and every secret, come from environment variables.
 import { createHmac, randomBytes } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, ftruncateSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -49,6 +49,21 @@ Guide: https://github.com/ShieldaAI/agent-guard/blob/main/docs/host-the-control-
 `;
 class Stop extends Error {}
 
+/** Opens the file once, so what is checked is what is written. */
+function saveRoutes(path: string, text: string): void {
+  const file = openSync(path, constants.O_RDWR | constants.O_CREAT, 0o666);
+  try {
+    // A typo must not cost anyone their room file.
+    const old = readFileSync(file, 'utf8');
+    if (old !== '' && !isRoutes(old)) throw new Stop(`${path} is another file. Nothing was changed.`);
+    const bytes = Buffer.from(text);
+    for (let done = 0; done < bytes.length;) done += writeSync(file, bytes, done, bytes.length - done, done);
+    ftruncateSync(file, bytes.length);
+  } finally {
+    closeSync(file);
+  }
+}
+
 function routes(file: string, options: ControlRoomOptions, save: string | undefined, check: string | undefined): void {
   // Values of credentials change nothing here, and a CI job should not have them.
   const { credentials: _, ...rest } = options;
@@ -58,10 +73,7 @@ function routes(file: string, options: ControlRoomOptions, save: string | undefi
   let text = `${path}: up to date.\n`;
   let code = 0;
   if (save !== undefined) {
-    // A typo must not cost anyone their room file.
-    const old = existsSync(path) ? readFileSync(path, 'utf8') : '';
-    if (old !== '' && !isRoutes(old)) throw new Stop(`${path} is another file. Nothing was changed.`);
-    writeFileSync(path, now);
+    saveRoutes(path, now);
     text = `${path}: saved. Commit it, and check it in CI with --check-routes.\n`;
   } else {
     let saved: string;

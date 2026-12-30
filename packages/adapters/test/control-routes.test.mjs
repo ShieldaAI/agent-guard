@@ -232,6 +232,12 @@ export default {
   }
   // Only its own file is ever replaced.
   assert.equal(run('--save-routes', saved).status, 2);
+  assert.equal(readFileSync(saved, 'utf8'), '{}\n');
+  // Nothing of a longer file stays behind.
+  writeFileSync(saved, `${text(safe)}${'route old > line: tool\n'.repeat(50)}`);
+  assert.equal(run('--save-routes', saved).status, 0);
+  assert.equal(readFileSync(saved, 'utf8'), text(safe));
+  writeFileSync(saved, '{}\n');
   for (const args of [
     ['--save-routes', saved, '--check-routes', saved],
     ['--save-routes', ''],
