@@ -20,6 +20,7 @@ export type { RoomAlert, RoomQuestion } from './alerts.js';
 export { webhook, type Webhook, type WebhookOptions } from './webhook.js';
 export type { RoomFile } from './room-cli.js';
 export type { KeyWay, ReachView } from './reach.js';
+export { roomRoutes } from './routes.js';
 export type { PermissionRule, RoleDefinition, TalkRule, TeamDefinition, ToolEffect, ToolWords } from './team.js';
 export type { Problem } from './problems.js';
 export { controlReport } from './control-page.js';

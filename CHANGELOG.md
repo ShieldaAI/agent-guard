@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.12.0 — 2026-12-30
+
+- **Control room: fail the build when a new route appears.** `agent-guard-room room.mjs --save-routes
+  agent-routes.txt` writes down what can happen without a person: the ways from outside text to a key or
+  an action, what runs without a question and who may write to whom. `--check-routes` in CI fails when
+  the team file no longer matches, with new routes first. It starts no agent and needs no
+  credentials. In code: `roomRoutes(room.snapshot())` ([guide](docs/control-room.md#fail-the-build-when-a-new-route-appears)).
+
 ## 1.11.1 — 2026-12-29
 
 - **Agent Guard Check, MCP server:** every tool now says `destructiveHint: false`. The three tools were

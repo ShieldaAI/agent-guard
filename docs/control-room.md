@@ -186,6 +186,71 @@ outside and ends in sending or paying, and the one conversation that closes it w
 `group: 'Finance'` on an agent draws the agents of one part of the company together. It is for the
 page: what separates groups is `talksTo`.
 
+## Fail the build when a new route appears
+
+Each line of a team file can look harmless in a review while the change opens a way from a customer
+ticket to the bank key. `agent-guard-room` writes down what can happen without a person, as text you
+commit next to the [room file](host-the-control-room.md#start-it):
+
+```sh
+npx agent-guard-room room.mjs --save-routes agent-routes.txt
+```
+
+```text
+alone payouts: payout_send on bank:main
+outside support: ticket_read
+route support > planner > billing > payouts: payout_send, key bank
+talk support > planner
+```
+
+| Line | Meaning |
+| --- | --- |
+| `route` | Text from outside can get this done and no person is on the way. Listed for every tool that does more than read, and every tool that uses a key |
+| `alone` | Runs without a question. `asks after 5` is `askAfter`; `on *, not x` means everything except x |
+| `talk` | One agent writes to another and no person reads it first |
+| `sends` | A recipient from `sendsTo` |
+| `outside` | The agent reads text from outside with this tool. Routes start here, also when a person approves the reading |
+| `guard` | A protection: the tool asks or is refused after outside text, or one yes covers one call |
+| `rule` | A rule in your code, in the words of `says`. It may ask or refuse more than the file shows |
+
+In CI, check that the file still matches:
+
+```yaml
+# .github/workflows/agent-routes.yml
+name: Agent routes
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  routes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx agent-guard-room room.mjs --check-routes agent-routes.txt
+```
+
+The check fails when any line differs and puts new routes first. Whoever wants the change saves the file
+again, so the new route is a line in the pull request. The check alone doesn't stop them from doing
+that: give `agent-routes.txt` a code owner and require their review.
+
+- The check loads the room file, so it runs that file's code. It starts no agent and calls no tool. Values
+  missing from `credentials` are fine. Anything else the file needs to load, it needs here too: set the
+  chat address with `AGENT_GUARD_ALERT_WEBHOOK` and not with `webhook()` in the file.
+- It exits with 0 when the file matches, with 1 when it differs and with 2 when it can't check.
+- A route is the shortest way to each action. Other ways show up as new `talk` lines.
+- The file holds the resource IDs and recipients from your team file, in some teams those of customers.
+  It never holds the value of a credential.
+- Not in the file, so a change goes unnoticed: `maxCalls`, `hours` and `maxCost`, and what the code of a
+  tool or a rule does.
+- A tool that marks single calls in `resolve` can't be seen beforehand. Use `readsUntrusted: true` for
+  text from outside and `sendsExternal: true` for sending.
+
+In your own script, `roomRoutes(room.snapshot())` returns the same text.
+
 ## Get told when an agent tries more
 
 Stopping a call is not enough if nobody hears of it. The room calls your `onAlert` when an agent tries to

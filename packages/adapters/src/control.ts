@@ -7,6 +7,7 @@ import {
   type Policy,
   type TaskHandle,
   type ToolDefinition,
+  type UntrustedContextMode,
 } from '@shieldaai/agent-guard';
 import {
   ApprovalQueue,
@@ -184,6 +185,16 @@ export interface PermissionView {
   readonly askAfter?: number;
   /** Names of the credentials the tool works with. */
   readonly uses: readonly string[];
+  /** Its results are text from outside. */
+  readonly readsOutside: boolean;
+  /** Every call sends something outside, whatever `effect` says. */
+  readonly sendsOutside: boolean;
+  /** What the guard does with a call once text from outside may be behind it, on top of `askAfterOutsideText`. */
+  readonly untrustedContext: UntrustedContextMode;
+  /** One yes covers one call. */
+  readonly everyTime: boolean;
+  /** A `controlPlane` tool: agents of a control room are always refused. */
+  readonly controlPlane: boolean;
   readonly off: boolean;
   /** Calls that ran without anyone being asked. */
   readonly ran: number;
@@ -1242,6 +1253,7 @@ export class ControlRoom {
     const held = new Set<string>();
     const described = this.guard.describe();
     const outsideTools = new Set(described.tools.filter(tool => tool.readsUntrusted === true).map(tool => tool.name));
+    const facts = new Map(described.tools.map(tool => [tool.name, tool]));
     const always = new Set(described.tools.filter(tool => tool.requiresApproval).map(tool => tool.name));
     const kinds = [...this.#roles.values()].map(
       ({ role, agents, counts, tools, tried, sent, talkRefused, leaks, mostCalls }) => ({
@@ -1271,6 +1283,11 @@ export class ControlRoom {
             ...(rule.because === undefined ? {} : { because: rule.because }),
             ...(rule.askAfter === undefined ? {} : { askAfter: rule.askAfter }),
             uses: words.uses ?? [],
+            readsOutside: outsideTools.has(rule.tool),
+            sendsOutside: facts.get(rule.tool)?.sendsExternal === true,
+            untrustedContext: facts.get(rule.tool)?.untrustedContext ?? described.untrustedContextDefault,
+            everyTime: words.everyTime === true,
+            controlPlane: facts.get(rule.tool)?.controlPlane === true,
             off: this.#off.has(rule.tool),
             ...(tools.get(rule.tool) ?? { ran: 0, asked: 0, refused: 0 }),
           } satisfies PermissionView);
