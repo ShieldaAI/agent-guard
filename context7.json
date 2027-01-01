@@ -1,0 +1,13 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Agent Guard",
+  "description": "Shows what AI agents configured in a repository may do (Agent Guard Check, a command-line scanner and GitHub Action) and authorizes each tool call an agent makes at runtime (the guard library for Node.js).",
+  "excludeFolders": ["docs/releases", "evals", "integrations/cartography", "scripts", ".agents"],
+  "excludeFiles": ["CHANGELOG.md"],
+  "rules": [
+    "To see what the AI agents in a repository may do, run: npx @shieldaai/agent-guard-check",
+    "To report only what a branch changed, add: --base main",
+    "Pin an exact version in CI.",
+    "The guard library only governs tool calls that are routed through it. It does not detect prompt injection."
+  ]
+}
