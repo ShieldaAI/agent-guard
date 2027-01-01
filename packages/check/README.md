@@ -123,6 +123,7 @@ version needs a version you reviewed; a code owner needs a name).
 | pre-commit | `id: agent-guard-check` from this repository ([setup](docs/ci.md#pre-commit)) |
 | Container | `docker run --rm --network none -v "$PWD:/repo:ro" …` ([build](docs/ci.md#container)) |
 | Claude Code, Codex, Antigravity | `/plugin marketplace add ShieldaAI/agent-guard`, then `/plugin install agent-guard-check@shielda` ([plugin](../../plugins/agent-guard-check)) |
+| Any agent that reads skills | `npx skills add ShieldaAI/agent-guard --skill agent-guard-check` (uses the separate [skills](https://github.com/vercel-labs/skills) command) |
 | Any MCP client | `agent-guard-check-mcp`, a read-only MCP server; `io.github.ShieldaAI/agent-guard-check` in the MCP Registry ([details](docs/ci.md#other-agents-plugin-mcp-server-and-skill)) |
 | Every Claude Code session | `--hook` as a SessionStart hook ([details](docs/what-it-reads.md#on-every-claude-code-session---hook)) |
 | Many repositories | `--repos <dir>`: one table for every checkout in a folder ([details](docs/ci.md#many-repositories)) |
